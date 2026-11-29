@@ -1,0 +1,95 @@
+﻿import 'package:material_ui/material_ui.dart';
+import 'account_profile.dart';
+
+Future<AccountProfile?> editProfile(
+  BuildContext context, {
+  AccountProfile? existing,
+}) async {
+  final username = TextEditingController(
+    text: existing?.username ?? '',
+  );
+  final server = TextEditingController(
+    text: existing?.server.toString() ?? '',
+  );
+  final character = TextEditingController(
+    text: existing?.character ?? '',
+  );
+  final formKey = GlobalKey<FormState>();
+
+  try {
+    return await showDialog<AccountProfile>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          existing == null ? 'Thêm hồ sơ' : 'Sửa hồ sơ',
+        ),
+        content: SingleChildScrollView(
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: username,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên đăng nhập',
+                  ),
+                  validator: (value) =>
+                    value == null || value.trim().isEmpty
+                      ? 'Nhập tên đăng nhập'
+                      : null,
+                ),
+                TextFormField(
+                  controller: server,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Số server',
+                    prefixText: 'VNM-S',
+                  ),
+                  validator: (value) {
+                    final number = int.tryParse(value?.trim() ?? '');
+                    return number == null || number <= 0
+                      ? 'Server không hợp lệ'
+                      : null;
+                  },
+                ),
+                TextFormField(
+                  controller: character,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên nhân vật (không bắt buộc)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+
+              Navigator.pop(
+                context,
+                AccountProfile(
+                  username: username.text.trim(),
+                  server: int.parse(server.text.trim()),
+                  character: character.text.trim(),
+                  selected: existing?.selected ?? true,
+                ),
+              );
+            },
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+  } finally {
+    username.dispose();
+    server.dispose();
+    character.dispose();
+  }
+}

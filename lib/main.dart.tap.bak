@@ -1,0 +1,196 @@
+﻿import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+void main() {
+  runApp(const AutoQuanApp());
+}
+
+class AutoQuanApp extends StatelessWidget {
+  const AutoQuanApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Auto Quan',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFB8860B),
+        ),
+        useMaterial3: true,
+      ),
+      home: const HomePage(),
+    );
+  }
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage>
+    with WidgetsBindingObserver {
+
+  static const channel =
+      MethodChannel('auto_quan/accessibility');
+
+  bool accessibilityEnabled = false;
+
+  final Map<String, bool> tasks = {
+    'Phủ trạch': true,
+    'Binh khố': true,
+    'Hoàng cung': true,
+    'Lưu đày': true,
+    'Thông thương': true,
+    'Nhà lao': true,
+    'Thăm hỏi': true,
+    'Tàng Kinh Các': true,
+    'Thảo phạt': true,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    checkAccessibility();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      checkAccessibility();
+    }
+  }
+
+  Future<void> checkAccessibility() async {
+    try {
+      final enabled = await channel.invokeMethod<bool>(
+        'isAccessibilityEnabled',
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        accessibilityEnabled = enabled ?? false;
+      });
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() {
+        accessibilityEnabled = false;
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        accessibilityEnabled = false;
+      });
+    }
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    try {
+      await channel.invokeMethod('openAccessibilitySettings');
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lỗi: $e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'AUTO QUAN LÃO GIA',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        backgroundColor: const Color(0xFF8B6508),
+        foregroundColor: Colors.white,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            color: const Color(0xFFFFF3D6),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'TRUNG TÂM ĐIỀU KHIỂN',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    accessibilityEnabled
+                        ? 'Trợ năng: Đã kết nối'
+                        : 'Trợ năng: Chưa kết nối',
+                    style: TextStyle(
+                      color: accessibilityEnabled
+                          ? Colors.green
+                          : Colors.red,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ElevatedButton(
+                    onPressed: openAccessibilitySettings,
+                    child: const Text('CÀI ĐẶT TRỢ NĂNG'),
+                  ),
+                  TextButton(
+                    onPressed: checkAccessibility,
+                    child: const Text('Kiểm tra kết nối'),
+                  ),
+                  const Text(
+                    'Tự động hóa: Đang phát triển',
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'DANH SÁCH NHIỆM VỤ',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ...tasks.entries.map(
+            (task) => Card(
+              child: SwitchListTile(
+                secondary: const Icon(
+                  Icons.task_alt,
+                  color: Color(0xFF8B6508),
+                ),
+                title: Text(task.key),
+                value: task.value,
+                onChanged: (value) {
+                  setState(() {
+                    tasks[task.key] = value;
+                  });
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

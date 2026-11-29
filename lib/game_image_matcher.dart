@@ -1,0 +1,72 @@
+﻿import 'dart:typed_data';
+import 'dart:math' as math;
+import 'package:image/image.dart' as img;
+
+class ImageMatch {
+  final double x, y, score;
+  const ImageMatch(this.x, this.y, this.score);
+}
+
+class GameImageMatcher {
+  static ImageMatch? find(
+    Uint8List screenBytes,
+    Uint8List templateBytes, {
+    double threshold = 0.94,
+  }) {
+    final screen = img.decodeImage(screenBytes);
+    final template = img.decodeImage(templateBytes);
+
+    if (screen == null || template == null) return null;
+
+    final w = template.width;
+    final h = template.height;
+
+    if (w > screen.width || h > screen.height) return null;
+
+    final step = math.max(1, math.min(w, h) ~/ 12);
+    double best = 0;
+    double second = 0;
+    int bx = 0, by = 0;
+
+    for (int y = 0; y <= screen.height - h; y += 2) {
+      for (int x = 0; x <= screen.width - w; x += 2) {
+        double error = 0;
+        int count = 0;
+
+        for (int j = 0; j < h; j += step) {
+          for (int i = 0; i < w; i += step) {
+            final a = screen.getPixel(x + i, y + j);
+            final b = template.getPixel(i, j);
+
+            error += (a.r - b.r).abs() +
+                (a.g - b.g).abs() +
+                (a.b - b.b).abs();
+
+            count++;
+          }
+        }
+
+        final score = 1 - error / (count * 765);
+
+        if (score > best) {
+          if ((x - bx).abs() > w / 2 ||
+              (y - by).abs() > h / 2) {
+            second = math.max(second, best);
+          }
+          best = score;
+          bx = x;
+          by = y;
+        } else if ((x - bx).abs() > w / 2 ||
+            (y - by).abs() > h / 2) {
+          second = math.max(second, score);
+        }
+      }
+    }
+
+    if (best < threshold || best - second < 0.03) {
+      return null;
+    }
+
+    return ImageMatch(bx + w / 2, by + h / 2, best);
+  }
+}

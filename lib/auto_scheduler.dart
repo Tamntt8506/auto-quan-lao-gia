@@ -1,0 +1,116 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'account_profile.dart';
+
+enum TaskOutcome { completed, interrupted, duplicateLogin, uncertain }
+
+class AutoScheduler {
+  static const storageKey = 'auto_scheduler_v1';
+  final Map<String, int> blockedUntil = {};
+  final Map<String, Set<String>> completed = {};
+  final Map<String, String> interrupted = {};
+  bool running = false;
+  bool _busy = false;
+  String? activeProfile;
+  String? activeTask;
+  String status = 'Idle';
+  String key(AccountProfile p) => jsonEncode([p.username, p.server]);
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(storageKey);
+    if (raw == null) return;
+    final data = jsonDecode(raw) as Map<String, dynamic>;
+    blockedUntil.addAll(Map<String, int>.from(data['blocked'] as Map));
+    completed.addAll((data['completed'] as Map).map((k, v) =>
+        MapEntry(k as String, Set<String>.from(v as List))));
+    interrupted.addAll(Map<String, String>.from(data['interrupted'] as Map));
+  }
+
+  Future<void> save() async {
+    final prefs = await SharedPreferences.getInstance();
+    final ok = await prefs.setString(storageKey, jsonEncode({
+      'blocked': blockedUntil,
+      'completed': completed.map((k, v) => MapEntry(k, v.toList())),
+      'interrupted': interrupted,
+    }));
+    if (!ok) throw StateError('Cannot save progress');
+  }
+
+  Duration remaining(AccountProfile p) {
+    final ms = (blockedUntil[p.username] ?? 0) -
+        DateTime.now().millisecondsSinceEpoch;
+    return Duration(milliseconds: ms > 0 ? ms : 0);
+  }
+
+  void stop() { running = false; }
+
+  Future<void> run({
+    required List<AccountProfile> profiles,
+    required List<String> tasks,
+    required Future<TaskOutcome> Function(AccountProfile) login,
+    required Future<TaskOutcome> Function(AccountProfile, String) execute,
+    required void Function() onUpdate,
+  }) async {
+    if (_busy) return;
+    _busy = true;
+    running = true;
+    final queue = profiles.where((p) => p.selected).toList();
+    final selectedTasks = List<String>.of(tasks);
+    try {
+      while (running) {
+        final pending = queue.where((p) => selectedTasks.any(
+            (t) => !(completed[key(p)]?.contains(t) ?? false))).toList();
+        if (pending.isEmpty) { status = 'Completed'; break; }
+        final ready = pending.where((p) => remaining(p) == Duration.zero).toList();
+        if (ready.isEmpty) {
+          status = 'Waiting for retry'; onUpdate();
+          await Future<void>.delayed(const Duration(seconds: 1));
+          continue;
+        }
+        for (final p in ready) {
+          if (!running) break;
+          if (remaining(p) > Duration.zero) continue;
+          final id = key(p);
+          activeProfile = id; activeTask = null; status = 'Login'; onUpdate();
+          final result = await login(p);
+          if (result == TaskOutcome.duplicateLogin) {
+            await _block(p); onUpdate(); continue;
+          }
+          if (!running) break;
+          if (result != TaskOutcome.completed) { status = 'Login needs review'; running = false; break; }
+          for (final task in selectedTasks) {
+            if (!running) break;
+            if (completed[id]?.contains(task) ?? false) continue;
+            activeTask = task; interrupted[id] = task;
+            await save();
+            if (!running) break;
+            status = 'Running'; onUpdate();
+            final outcome = await execute(p, task);
+            if (outcome == TaskOutcome.duplicateLogin) {
+              await _block(p); onUpdate(); break;
+            }
+            if (outcome == TaskOutcome.completed) {
+              completed.putIfAbsent(id, () => <String>{}).add(task);
+              interrupted.remove(id); await save(); onUpdate();
+            } else {
+              status = 'Task needs review'; running = false; break;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      status = 'Error - stopped'; rethrow;
+    } finally {
+      running = false; _busy = false; activeProfile = null; activeTask = null;
+      if (status == 'Running' || status == 'Login' || status == 'Waiting for retry') status = 'Stopped';
+      onUpdate();
+    }
+  }
+
+  Future<void> _block(AccountProfile p) async {
+    blockedUntil[p.username] = DateTime.now().add(const Duration(minutes: 60)).millisecondsSinceEpoch;
+    status = 'Duplicate login - waiting 60 minutes';
+    await save();
+  }
+}
