@@ -1,4 +1,4 @@
-﻿package com.example.auto_quan
+package com.example.auto_quan
 
 import android.graphics.Bitmap
 import android.graphics.Rect

@@ -1,4 +1,4 @@
-﻿package com.example.auto_quan
+package com.example.auto_quan
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -135,5 +135,3 @@ class AutoAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 }
-
-

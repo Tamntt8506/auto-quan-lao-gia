@@ -3,7 +3,7 @@ import 'auto_scheduler.dart';
 import 'remote_dashboard.dart';
 import 'profile_editor.dart';
 import 'account_profile.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 void main() {
