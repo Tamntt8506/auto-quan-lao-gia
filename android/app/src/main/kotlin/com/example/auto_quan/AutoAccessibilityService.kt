@@ -14,7 +14,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private val allowedPackages = setOf(
         "com.szckhd.jwgly.azvn",
-        "com.example.auto_quan"
+        packageName
     )
 
     private var foregroundPackage: String? = null
