@@ -385,8 +385,28 @@ class GameEngine {
         (outcome: _uncertainOutcome, confirmedAttempts: count);
     if (!await _openCityTask('Nhà lao')) return uncertain();
 
-    var screen = await _waitForScreen((items) => _prisonRenown(items) != null);
+    var screen = await _waitForScreen((items) =>
+        _prisonRenown(items) != null || _isPrisonRenownReminder(items));
     while (!cancelled) {
+      if (_isPrisonRenownReminder(screen)) {
+        final headers = screen.where((item) => normalize(item.text) == 'nhà lao');
+        final reminders = screen.where((item) => normalize(item.text) == 'nhắc nhở');
+        if (headers.length != 1 || reminders.length != 1) return uncertain();
+        final header = headers.single;
+        final reminder = reminders.single;
+        if (reminder.y <= header.y ||
+            !await gameGesture(reminder.x, (reminder.y + header.y) / 2)) {
+          return uncertain();
+        }
+        final dismissed = await _waitForScreen((items) =>
+            _prisonRenown(items) != null &&
+            !_hasLabels(items, ['Nhắc nhở']) &&
+            !_hasLabels(items, ['Đến Ải']));
+        if (dismissed.isEmpty || !await _returnFromCityTask(tapGameBack)) {
+          return uncertain();
+        }
+        return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: count);
+      }
       final renown = _prisonRenown(screen);
       if (renown == null) return uncertain();
       final intro = screen.where((item) =>
@@ -419,22 +439,40 @@ class GameEngine {
           normalize(item.text).contains('nhấp để trừng'));
       final names = screen.where((item) =>
           normalize(item.text).startsWith('phạm nhân:'));
-      if (prompts.length != 1 || names.length != 1) return uncertain();
-      final prompt = prompts.single;
-      final name = names.single;
-      if (name.y <= prompt.y ||
-          !await gameGesture(prompt.x, (prompt.y + name.y) / 2)) {
-        return uncertain();
+      if (prompts.length == 1 && names.length == 1) {
+        final prompt = prompts.single;
+        final name = names.single;
+        if (name.y <= prompt.y ||
+            !await gameGesture(prompt.x, (prompt.y + name.y) / 2)) {
+          return uncertain();
+        }
+      } else {
+        final inmates = screen.where((item) => normalize(item.text) == 'tử tù');
+        final headers = screen.where((item) => normalize(item.text) == 'nhà lao');
+        if (inmates.length != 1 || headers.length != 1) return uncertain();
+        final inmate = inmates.single;
+        final height = inmate.y - headers.single.y;
+        if (height <= 0 || !await gameGesture(inmate.x, inmate.y - height * 0.2)) {
+          return uncertain();
+        }
       }
       screen = await _waitForScreen((items) {
         final updated = _prisonRenown(items);
-        return updated != null && updated < renown;
+        return _isPrisonRenownReminder(items) ||
+            (updated != null && updated < renown);
       });
       if (screen.isEmpty) return uncertain();
-      count++;
+      final updated = _prisonRenown(screen);
+      if (updated != null && updated < renown) count++;
     }
     return uncertain();
   }
+
+  bool _isPrisonRenownReminder(List<GameText> screen) =>
+      _hasLabels(screen, ['Nhà lao', 'Nhắc nhở', 'Đến Ải']) &&
+      screen.any((item) => normalize(item.text).contains(
+        'chiến thắng ải sẽ nhận được càng nhiều danh vọng',
+      ));
 
   int? _prisonRenown(List<GameText> screen) {
     if (!_hasLabels(screen, ['Nhà lao', 'Giáo dục Nhanh'])) return null;
