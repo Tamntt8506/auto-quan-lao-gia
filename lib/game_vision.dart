@@ -88,6 +88,20 @@ extension GameVision on GameEngine {
     );
   }
 
+  Future<bool?> exileReadyBadge() async {
+    final template = await rootBundle.load('assets/game_vision/exile_ready.png');
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final screen = await capture();
+    if (screen == null || cancelled) return null;
+    return GameImageMatcher.find(
+      screen,
+      template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
+      referenceScreenWidth: 720,
+      searchRegion: const Rect.fromLTRB(0.90, 0.72, 0.98, 0.77),
+      minimumSeparation: 0.015,
+    ) != null;
+  }
+
   Future<bool> tapGameBack() => tapImage(
     'assets/game_vision/game_back.png',
     referenceScreenWidth: 720,

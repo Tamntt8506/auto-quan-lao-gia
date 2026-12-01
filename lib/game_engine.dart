@@ -218,6 +218,93 @@ class GameEngine {
     );
   }
 
+  Future<TaskExecution> collectExileReward({
+    required Future<bool?> Function() hasReadyBadge,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    if (!await _openCityTask('Lưu đày')) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+    const labels = ['Tháp Ninh Cổ', 'Nhận Nhanh'];
+    final before = await _waitForLabels(labels);
+    if (before.isEmpty) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+
+    bool hasExp(List<GameText> screen) => screen.any(
+          (item) => normalize(item.text).contains('exp thư tịch'),
+        );
+    final badge = await hasReadyBadge();
+    final exp = hasExp(before);
+    if (badge == null || badge != exp) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+
+    var count = 0;
+    if (badge) {
+      if (!await tapRecognizedText(before, 'Nhận Nhanh')) {
+        return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+      }
+      final after = await _waitForScreen(
+        (screen) => _hasLabels(screen, labels) && !hasExp(screen),
+      );
+      if (after.isEmpty || await hasReadyBadge() != false) {
+        return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+      }
+      count = 1;
+    }
+
+    final returned = await _returnFromCityTask(tapGameBack);
+    return (
+      outcome: !returned
+          ? _uncertainOutcome
+          : badge ? TaskOutcome.completed : TaskOutcome.noFreeAttempts,
+      confirmedAttempts: count,
+    );
+  }
+
+  Future<TaskExecution> inviteLibraryTutor({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    if (!await _openCityTask('Tàng Kinh Các')) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+    final library = await _waitForLabels(['Tàng Kinh Các', 'Phụ đạo']);
+    if (!await tapRecognizedText(library, 'Phụ đạo')) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+    final result = await _waitForScreen(
+      (screen) => _hasLabels(screen, ['Tàng Kinh Các']) && screen.any(
+        (item) => normalize(item.text).contains('đã mời đồng minh phụ đạo'),
+      ),
+    );
+    if (result.isEmpty) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+    final returned = await _returnFromCityTask(tapGameBack);
+    return (
+      outcome: returned ? TaskOutcome.completed : _uncertainOutcome,
+      confirmedAttempts: 1,
+    );
+  }
+
+  Future<bool> _openCityTask(String task) async {
+    var city = await scan();
+    if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {
+      if (!await tapRecognizedText(city, 'Xuất Phủ')) return false;
+      city = await _waitForLabels(['Về Phủ', 'Kinh Thành', task]);
+    }
+    return _hasLabels(city, ['Về Phủ', 'Kinh Thành', task]) &&
+        await tapRecognizedText(city, task);
+  }
+
+  Future<bool> _returnFromCityTask(Future<bool> Function() tapGameBack) async {
+    if (!await tapGameBack()) return false;
+    final city = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
+    return await tapRecognizedText(city, 'Về Phủ') &&
+        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isNotEmpty;
+  }
+
   Future<bool> selectSavedAccount(AccountProfile profile) async {
     final screen = await scan();
     final username = profile.username.trim();

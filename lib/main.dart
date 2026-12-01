@@ -74,7 +74,8 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    if (selectedTasks.any((task) => task != 'Hoàng cung')) {
+    const supported = {'Hoàng cung', 'Lưu đày', 'Tàng Kinh Các'};
+    if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
     }
@@ -96,9 +97,19 @@ class _HomePageState extends State<HomePage>
         profiles: selectedProfiles,
         tasks: selectedTasks,
         login: gameEngine.loginRecognizedProfile,
-        execute: (_, _, _) => gameEngine.collectImperialCourtReward(
-          tapGameBack: gameEngine.tapGameBack,
-        ),
+        execute: (_, task, _) => switch (task) {
+          'Hoàng cung' => gameEngine.collectImperialCourtReward(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Lưu đày' => gameEngine.collectExileReward(
+            hasReadyBadge: gameEngine.exileReadyBadge,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          _ => throw StateError('Unsupported task: $task'),
+        },
         onUpdate: () {
           if (mounted) setState(() {});
         },
