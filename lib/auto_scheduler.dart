@@ -8,14 +8,13 @@ typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
   static const storageKey = 'auto_scheduler_v1';
+  static const configurableLimits = {'Thông thương', 'Thảo phạt'};
   static const dailyLimits = <String, int?>{
     'Binh khố': 3,
     'Hoàng cung': 1,
     'Lưu đày': 1,
-    'Thông thương': 100,
     'Nhà lao': null,
     'Tàng Kinh Các': 1,
-    'Thảo phạt': 100,
   };
   final _dailyProgress = <String, ({String day, int count, bool exhausted})>{};
   final Map<String, int> blockedUntil = {};
@@ -86,11 +85,19 @@ class AutoScheduler {
     required List<AccountProfile> profiles,
     required List<String> tasks,
     required Future<TaskOutcome> Function(AccountProfile) login,
-    required Future<TaskExecution> Function(AccountProfile, String) execute,
+    required Future<TaskExecution> Function(AccountProfile, String, int?) execute,
+    Map<String, int> requestedLimits = const {},
     required void Function() onUpdate,
     String? Function(AccountProfile)? verifiedGameDay,
   }) async {
     if (_busy) return;
+    for (final task in tasks.where(configurableLimits.contains)) {
+      final count = requestedLimits[task];
+      if (count == null || count < 1) {
+        throw ArgumentError('Invalid requested attempts for $task');
+      }
+    }
+    final limits = Map<String, int>.of(requestedLimits);
     _busy = true;
     running = true;
     final queue = profiles.where((p) => p.selected).toList();
@@ -103,7 +110,9 @@ class AutoScheduler {
       if (!dailyLimits.containsKey(task)) return true;
       final day = verifiedGameDay?.call(profile);
       final saved = _dailyProgress[jsonEncode([id, task])];
-      return day == null || saved == null || saved.day != day || !saved.exhausted;
+      if (day == null || saved == null || saved.day != day) return true;
+      final limit = dailyLimits[task];
+      return !saved.exhausted && (limit == null || saved.count < limit);
     }
     try {
       while (running) {
@@ -141,7 +150,13 @@ class AutoScheduler {
             final day = dailyLimits.containsKey(task)
                 ? verifiedGameDay?.call(p)
                 : null;
-            final execution = await execute(p, task);
+            final saved = _dailyProgress[jsonEncode([id, task])];
+            final doneToday = day != null && saved?.day == day ? saved!.count : 0;
+            final limit = configurableLimits.contains(task)
+                ? limits[task]
+                : dailyLimits[task];
+            final remaining = limit == null ? null : limit - doneToday;
+            final execution = await execute(p, task, remaining);
             final outcome = execution.outcome;
             if (execution.confirmedAttempts < 0) {
               throw ArgumentError.value(execution.confirmedAttempts, 'confirmedAttempts');

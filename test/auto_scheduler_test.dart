@@ -14,7 +14,7 @@ void main() {
       profiles: [profile],
       tasks: ['Binh khố', 'Chính vụ'],
       login: (_) async => TaskOutcome.completed,
-      execute: (_, task) async {
+      execute: (_, task, maxAttempts) async {
         checked.add(task);
         return task == 'Binh khố'
             ? (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0)
@@ -46,7 +46,7 @@ void main() {
         profiles: [profile],
         tasks: ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi'],
         login: (_) async => TaskOutcome.completed,
-        execute: (_, task) async {
+        execute: (_, task, maxAttempts) async {
           checked.add(task);
           return task == 'Nhà lao'
               ? (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0)
@@ -68,5 +68,29 @@ void main() {
     checked.clear();
     await run(null);
     expect(checked, ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi']);
+  });
+  test('Passes the configured resource-based limits on every run', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler();
+    const profile = AccountProfile(username: 'test', server: 552);
+    final limitsSeen = <int?>[];
+
+    Future<void> run(int trade, int suppression) => scheduler.run(
+      profiles: [profile],
+      tasks: ['Thông thương', 'Thảo phạt'],
+      requestedLimits: {'Thông thương': trade, 'Thảo phạt': suppression},
+      verifiedGameDay: (_) => 'same day',
+      login: (_) async => TaskOutcome.completed,
+      execute: (_, task, limit) async {
+        limitsSeen.add(limit);
+        return (outcome: TaskOutcome.completed, confirmedAttempts: limit!);
+      },
+      onUpdate: () {},
+    );
+
+    await run(20, 10);
+    await run(20, 10);
+    await run(125, 10);
+    expect(limitsSeen, [20, 10, 20, 10, 125, 10]);
   });
 }

@@ -5,6 +5,7 @@ import 'profile_editor.dart';
 import 'account_profile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   runApp(const AutoQuanApp());
@@ -223,11 +224,65 @@ class _HomePageState extends State<HomePage>
     'Thảo phạt': true,
   };
 
+  final _attemptInputs = {
+    for (final task in AutoScheduler.configurableLimits)
+      task: TextEditingController(),
+  };
+  SharedPreferences? _attemptPreferences;
+
+  Future<void> _loadAttemptLimits() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _attemptPreferences = preferences;
+      for (final entry in _attemptInputs.entries) {
+        final value = preferences.getInt('attempt_limit:${entry.key}');
+        if (value != null) entry.value.text = value.toString();
+      }
+    });
+  }
+
+  Widget _attemptLimitField(String task, TextEditingController controller) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: TextFormField(
+        controller: controller,
+        enabled: _attemptPreferences != null,
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        decoration: const InputDecoration(
+          labelText: 'Số lượt muốn thực hiện',
+        ),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        validator: (text) {
+          final count = int.tryParse(text ?? '');
+          return count == null || count < 1
+              ? 'Nhập số lượt lớn hơn 0'
+              : null;
+        },
+        onChanged: (text) async {
+          final preferences = _attemptPreferences!;
+          final key = 'attempt_limit:$task';
+          final count = int.tryParse(text);
+          final saved = count != null && count >= 1
+              ? await preferences.setInt(key, count)
+              : await preferences.remove(key);
+          if (!saved && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Không lưu được số lượt.')),
+            );
+          }
+        },
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     loadProfiles();
+    _loadAttemptLimits();
     loadProgress();
     checkAccessibility();
   }
@@ -236,6 +291,9 @@ class _HomePageState extends State<HomePage>
   void dispose() {
     gameEngine.stop();
     scheduler.stop();
+    for (final controller in _attemptInputs.values) {
+      controller.dispose();
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -440,23 +498,26 @@ class _HomePageState extends State<HomePage>
             ),
           ),
           const SizedBox(height: 8),
-          ...tasks.entries.map(
-            (task) => Card(
-              child: SwitchListTile(
-                secondary: const Icon(
-                  Icons.task_alt,
-                  color: Color(0xFF8B6508),
-                ),
-                title: Text(task.key),
-                value: task.value,
-                onChanged: (value) {
-                  setState(() {
-                    tasks[task.key] = value;
-                  });
-                },
+          for (final task in tasks.entries)
+            Card(
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    secondary: const Icon(
+                      Icons.task_alt,
+                      color: Color(0xFF8B6508),
+                    ),
+                    title: Text(task.key),
+                    value: task.value,
+                    onChanged: (value) {
+                      setState(() => tasks[task.key] = value);
+                    },
+                  ),
+                  if (task.value && _attemptInputs.containsKey(task.key))
+                    _attemptLimitField(task.key, _attemptInputs[task.key]!),
+                ],
               ),
             ),
-          ),
         ],
       ),
     );
