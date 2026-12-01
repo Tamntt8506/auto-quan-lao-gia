@@ -74,7 +74,7 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Hoàng cung', 'Lưu đày', 'Tàng Kinh Các'};
+    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Tàng Kinh Các'};
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
@@ -97,7 +97,11 @@ class _HomePageState extends State<HomePage>
         profiles: selectedProfiles,
         tasks: selectedTasks,
         login: gameEngine.loginRecognizedProfile,
-        execute: (_, task, _) => switch (task) {
+        execute: (_, task, limit) => switch (task) {
+          'Binh khố' => gameEngine.craftFreeEquipment(
+            limit: limit!,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
           'Hoàng cung' => gameEngine.collectImperialCourtReward(
             tapGameBack: gameEngine.tapGameBack,
           ),

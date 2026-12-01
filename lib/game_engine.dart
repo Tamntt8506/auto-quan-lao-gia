@@ -218,6 +218,59 @@ class GameEngine {
     );
   }
 
+  Future<TaskExecution> craftFreeEquipment({
+    required int limit,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    if (!await _openCityTask('Binh khố')) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+    }
+    var screen = await _waitForScreen((items) => _smithFreeTurns(items) != null);
+    var remaining = _smithFreeTurns(screen);
+    var count = 0;
+    while (remaining != null && remaining > 0 && count < limit) {
+      final expected = remaining - 1;
+      if (!await tapRecognizedText(screen, 'Chế tạo 1 lần')) break;
+      screen = await _waitForScreen((items) => _smithFreeTurns(items) == expected);
+      remaining = _smithFreeTurns(screen);
+      if (remaining == null) break;
+      count++;
+    }
+    if (remaining != 0 && count < limit) {
+      return (outcome: _uncertainOutcome, confirmedAttempts: count);
+    }
+    final returned = await _returnFromCityTask(tapGameBack);
+    return (
+      outcome: !returned
+          ? _uncertainOutcome
+          : remaining == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
+  int? _smithFreeTurns(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Binh khố', 'Chế tạo 1 lần', 'Chế tạo 10 lần']) ||
+        screen.any((item) => normalize(item.text).contains('nhận được đồ bảo hộ'))) {
+      return null;
+    }
+    final buttons = screen.where((item) => normalize(item.text) == 'chế tạo 1 lần');
+    if (buttons.length != 1) return null;
+    final button = buttons.single;
+    final counters = screen.where((item) =>
+        item.y > button.y &&
+        item.y - button.y <= 4 * button.height &&
+        (item.x - button.x).abs() <= 4 * button.height);
+    final free = RegExp(r'^miễn phí hôm nay\s*:\s*([0-3])\s*/\s*1$');
+    final counts = <int>[];
+    for (final item in counters) {
+      final text = normalize(item.text);
+      final match = free.firstMatch(text);
+      if (match != null) counts.add(int.parse(match.group(1)!));
+      if (RegExp(r'^0\s*/\s*1$').hasMatch(text)) counts.add(0);
+    }
+    return counts.length == 1 ? counts.single : null;
+  }
+
   Future<TaskExecution> collectExileReward({
     required Future<bool?> Function() hasReadyBadge,
     required Future<bool> Function() tapGameBack,
