@@ -2,13 +2,14 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'account_profile.dart';
 
-enum TaskOutcome { completed, interrupted, duplicateLogin, uncertain }
+enum TaskOutcome { completed, noFreeAttempts, interrupted, duplicateLogin, uncertain }
 
 class AutoScheduler {
   static const storageKey = 'auto_scheduler_v1';
   final Map<String, int> blockedUntil = {};
   final Map<String, Set<String>> completed = {};
   final Map<String, String> interrupted = {};
+  final Map<String, Set<String>> noFreeAttempts = {};
   bool running = false;
   bool _busy = false;
   String? activeProfile;
@@ -25,6 +26,11 @@ class AutoScheduler {
     completed.addAll((data['completed'] as Map).map((k, v) =>
         MapEntry(k as String, Set<String>.from(v as List))));
     interrupted.addAll(Map<String, String>.from(data['interrupted'] as Map));
+    noFreeAttempts.addAll(
+      ((data['noFreeAttempts'] as Map?) ?? const {}).map(
+        (key, value) => MapEntry(key as String, Set<String>.from(value as List)),
+      ),
+    );
   }
 
   Future<void> save() async {
@@ -33,6 +39,7 @@ class AutoScheduler {
       'blocked': blockedUntil,
       'completed': completed.map((k, v) => MapEntry(k, v.toList())),
       'interrupted': interrupted,
+      'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
     }));
     if (!ok) throw StateError('Cannot save progress');
   }
@@ -57,11 +64,20 @@ class AutoScheduler {
     running = true;
     final queue = profiles.where((p) => p.selected).toList();
     final selectedTasks = List<String>.of(tasks);
+    final skippedThisRun = <String, Set<String>>{};
+    bool hasPendingTask(String id, String task) =>
+        !(completed[id]?.contains(task) ?? false) &&
+        !(skippedThisRun[id]?.contains(task) ?? false);
     try {
       while (running) {
-        final pending = queue.where((p) => selectedTasks.any(
-            (t) => !(completed[key(p)]?.contains(t) ?? false))).toList();
-        if (pending.isEmpty) { status = 'Completed'; break; }
+        final pending = queue.where((p) {
+          final id = key(p);
+          return selectedTasks.any((task) => hasPendingTask(id, task));
+        }).toList();
+        if (pending.isEmpty) {
+          status = skippedThisRun.isEmpty ? 'Completed' : 'Finished with skips';
+          break;
+        }
         final ready = pending.where((p) => remaining(p) == Duration.zero).toList();
         if (ready.isEmpty) {
           status = 'Waiting for retry'; onUpdate();
@@ -81,7 +97,8 @@ class AutoScheduler {
           if (result != TaskOutcome.completed) { status = 'Login needs review'; running = false; break; }
           for (final task in selectedTasks) {
             if (!running) break;
-            if (completed[id]?.contains(task) ?? false) continue;
+            if (!hasPendingTask(id, task)) continue;
+            noFreeAttempts[id]?.remove(task);
             activeTask = task; interrupted[id] = task;
             await save();
             if (!running) break;
@@ -91,9 +108,17 @@ class AutoScheduler {
               await _block(p); onUpdate(); break;
             }
             if (!running) break;
-            if (outcome == TaskOutcome.completed) {
-              completed.putIfAbsent(id, () => <String>{}).add(task);
-              interrupted.remove(id); await save(); onUpdate();
+            if (outcome == TaskOutcome.completed ||
+                outcome == TaskOutcome.noFreeAttempts) {
+              if (outcome == TaskOutcome.completed) {
+                completed.putIfAbsent(id, () => <String>{}).add(task);
+              } else {
+                noFreeAttempts.putIfAbsent(id, () => <String>{}).add(task);
+                skippedThisRun.putIfAbsent(id, () => <String>{}).add(task);
+              }
+              interrupted.remove(id);
+              await save();
+              onUpdate();
             } else {
               status = 'Task needs review'; running = false; break;
             }
