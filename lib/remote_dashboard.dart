@@ -31,6 +31,8 @@ class _AutoModeShellState extends State<AutoModeShell> {
   final tasks = <String>['Phủ trạch','Binh khố','Hoàng cung','Lưu đày','Thông thương','Nhà lao','Thăm hỏi','Tàng Kinh Các','Thảo phạt'];
   List<AccountProfile> profiles = [];
   AutoScheduler? scheduler;
+  bool loadingProgress = false;
+  bool progressLoadFailed = false;
   bool busy = false;
   @override
   void initState() { super.initState(); restore(); }
@@ -46,10 +48,25 @@ class _AutoModeShellState extends State<AutoModeShell> {
     setState(() { mode = value; tab = 0; });
   }
   Future<void> refreshLocal() async {
-    final data = await ProfileStorage.load();
-    final s = AutoScheduler(); await s.load();
-    if (!mounted) return;
-    setState(() { profiles = data; scheduler = s; });
+    if (loadingProgress) return;
+    setState(() {
+      loadingProgress = true;
+      progressLoadFailed = false;
+    });
+    try {
+      final data = await ProfileStorage.load();
+      final saved = AutoScheduler();
+      await saved.load();
+      if (!mounted) return;
+      setState(() {
+        profiles = data;
+        scheduler = saved;
+      });
+    } catch (_) {
+      if (mounted) setState(() => progressLoadFailed = true);
+    } finally {
+      if (mounted) setState(() => loadingProgress = false);
+    }
   }
   Widget panel(Widget child) => Card(child: Padding(padding: const EdgeInsets.all(16), child: child));
   Widget settings() => ListView(padding: const EdgeInsets.all(16), children: [
@@ -81,15 +98,57 @@ class _AutoModeShellState extends State<AutoModeShell> {
     catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Không gửi được lệnh.'))); }
     finally { if (mounted) setState(() => busy = false); }
   }
-  Widget localProgress() => ListView(padding: const EdgeInsets.all(16), children: [
-    OutlinedButton.icon(onPressed: refreshLocal, icon: const Icon(Icons.refresh), label: const Text('Cập nhật tiến độ')),
-    for (final p in profiles) panel(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('${p.username} · ${p.serverCode}'),
-      Text('Đã lưu: ${scheduler?.completed[scheduler?.key(p)]?.length ?? 0} nhiệm vụ'),
-      if ((scheduler?.remaining(p).inSeconds ?? 0) > 0) Text('Chờ đăng nhập lại: ${((scheduler!.remaining(p).inSeconds + 59) ~/ 60)} phút'),
-    ])),
-    if (profiles.isEmpty) const Text('Chưa có hồ sơ hoặc chưa tải dữ liệu.'),
-  ]);
+  Widget localProgress() {
+    final saved = scheduler;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        OutlinedButton.icon(
+          onPressed: loadingProgress ? null : refreshLocal,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Cập nhật tiến độ'),
+        ),
+        if (loadingProgress) const LinearProgressIndicator(),
+        if (progressLoadFailed)
+          const Text('Không tải được tiến độ. Hãy thử cập nhật lại.'),
+        if (saved != null && profiles.isEmpty && !progressLoadFailed)
+          const Text('Chưa có hồ sơ.'),
+        if (saved != null && !progressLoadFailed)
+          for (final profile in profiles) profileProgress(saved, profile),
+      ],
+    );
+  }
+
+  Widget profileProgress(AutoScheduler saved, AccountProfile profile) {
+    final key = saved.key(profile);
+    final finished = saved.completed[key] ?? const <String>{};
+    final interrupted = saved.interrupted[key];
+    final waiting = saved.remaining(profile);
+    final finishedCount = tasks.where(finished.contains).length;
+
+    return ExpansionTile(
+      title: Text('${profile.username} · ${profile.serverCode}'),
+      subtitle: Text(
+        waiting > Duration.zero
+            ? 'Chờ đăng nhập lại: ${(waiting.inSeconds + 59) ~/ 60} phút'
+            : 'Đã xác nhận ${finishedCount}/${tasks.length} nhóm nhiệm vụ',
+      ),
+      children: [
+        for (final task in tasks)
+          ListTile(
+            dense: true,
+            title: Text(task),
+            subtitle: Text(
+              finished.contains(task)
+                  ? 'Đã hoàn thành'
+                  : interrupted == task
+                      ? 'Chưa xác nhận kết quả'
+                      : 'Chưa có kết quả',
+            ),
+          ),
+      ],
+    );
+  }
   @override
   Widget build(BuildContext context) {
     final theme = ThemeData(useMaterial3: true, brightness: Brightness.dark, colorSchemeSeed: const Color(0xffDDB66B), scaffoldBackgroundColor: const Color(0xff10141C));

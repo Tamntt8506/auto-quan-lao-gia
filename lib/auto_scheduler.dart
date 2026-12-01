@@ -90,6 +90,7 @@ class AutoScheduler {
             if (outcome == TaskOutcome.duplicateLogin) {
               await _block(p); onUpdate(); break;
             }
+            if (!running) break;
             if (outcome == TaskOutcome.completed) {
               completed.putIfAbsent(id, () => <String>{}).add(task);
               interrupted.remove(id); await save(); onUpdate();
