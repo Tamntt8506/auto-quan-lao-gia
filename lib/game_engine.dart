@@ -374,6 +374,71 @@ class GameEngine {
     );
   }
 
+  Future<TaskExecution> runPrison({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (!await _openCityTask('Nhà lao')) return uncertain();
+
+    var screen = await _waitForScreen((items) => _prisonRenown(items) != null);
+    while (!cancelled) {
+      final renown = _prisonRenown(screen);
+      if (renown == null) return uncertain();
+      final intro = screen.where((item) =>
+          RegExp(r'^phạm nhân\s+[0-9]+$').hasMatch(normalize(item.text)));
+      if (intro.isNotEmpty) {
+        final headers = screen.where((item) => normalize(item.text) == 'nhà lao');
+        if (intro.length != 1 || headers.length != 1) return uncertain();
+        final title = intro.single;
+        final header = headers.single;
+        if (title.y <= header.y ||
+            !await gameGesture(title.x, (title.y + header.y) / 2)) {
+          return uncertain();
+        }
+        screen = await _waitForScreen((items) =>
+            _prisonRenown(items) == renown &&
+            items.every((item) => normalize(item.text) != normalize(title.text)));
+        if (screen.isEmpty) return uncertain();
+      }
+      if (renown == 0) {
+        if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+        return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: count);
+      }
+      final prompts = screen.where((item) =>
+          normalize(item.text).contains('nhấp để trừng'));
+      final names = screen.where((item) =>
+          normalize(item.text).startsWith('phạm nhân:'));
+      if (prompts.length != 1 || names.length != 1) return uncertain();
+      final prompt = prompts.single;
+      final name = names.single;
+      if (name.y <= prompt.y ||
+          !await gameGesture(prompt.x, (prompt.y + name.y) / 2)) {
+        return uncertain();
+      }
+      screen = await _waitForScreen((items) {
+        final updated = _prisonRenown(items);
+        return updated != null && updated < renown;
+      });
+      if (screen.isEmpty) return uncertain();
+      count++;
+    }
+    return uncertain();
+  }
+
+  int? _prisonRenown(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Nhà lao', 'Giáo dục Nhanh'])) return null;
+    final pattern = RegExp(r'^danh vọng hiện tại\s*:\s*([0-9]+)\s*/\s*([0-9]+)$');
+    final rows = screen
+        .map((item) => pattern.firstMatch(normalize(item.text)))
+        .whereType<RegExpMatch>();
+    if (rows.length != 1) return null;
+    final current = int.parse(rows.single.group(1)!);
+    final maximum = int.parse(rows.single.group(2)!);
+    return maximum > 0 && current <= maximum ? current : null;
+  }
+
   Future<bool> _openCityTask(String task) async {
     var city = await scan();
     if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {

@@ -74,7 +74,7 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Tàng Kinh Các'};
+    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Tàng Kinh Các'};
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
@@ -107,6 +107,9 @@ class _HomePageState extends State<HomePage>
           ),
           'Lưu đày' => gameEngine.collectExileReward(
             hasReadyBadge: gameEngine.exileReadyBadge,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Nhà lao' => gameEngine.runPrison(
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
