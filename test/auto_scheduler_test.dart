@@ -34,4 +34,39 @@ void main() {
     expect(saved.interrupted, isEmpty);
     expect(scheduler.status, 'Finished with skips');
   });
+  test('Only verified same-day daily limits persist across runs', () async {
+    SharedPreferences.setMockInitialValues({});
+    const profile = AccountProfile(username: 'test', server: 552);
+    final checked = <String>[];
+
+    Future<void> run(String? day) async {
+      final scheduler = AutoScheduler();
+      await scheduler.load();
+      await scheduler.run(
+        profiles: [profile],
+        tasks: ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi'],
+        login: (_) async => TaskOutcome.completed,
+        execute: (_, task) async {
+          checked.add(task);
+          return task == 'Nhà lao'
+              ? (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0)
+              : (outcome: TaskOutcome.completed, confirmedAttempts: 3);
+        },
+        onUpdate: () {},
+        verifiedGameDay: (_) => day,
+      );
+    }
+
+    await run('first');
+    expect(checked, ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi']);
+    checked.clear();
+    await run('first');
+    expect(checked, ['Phủ trạch', 'Thăm hỏi']);
+    checked.clear();
+    await run('next');
+    expect(checked, ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi']);
+    checked.clear();
+    await run(null);
+    expect(checked, ['Binh khố', 'Nhà lao', 'Phủ trạch', 'Thăm hỏi']);
+  });
 }

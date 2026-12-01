@@ -8,6 +8,16 @@ typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
   static const storageKey = 'auto_scheduler_v1';
+  static const dailyLimits = <String, int?>{
+    'Binh khố': 3,
+    'Hoàng cung': 1,
+    'Lưu đày': 1,
+    'Thông thương': 100,
+    'Nhà lao': null,
+    'Tàng Kinh Các': 1,
+    'Thảo phạt': 100,
+  };
+  final _dailyProgress = <String, ({String day, int count, bool exhausted})>{};
   final Map<String, int> blockedUntil = {};
   final Map<String, Map<String, int>> confirmedAttempts = {};
   final Map<String, String> interrupted = {};
@@ -32,6 +42,15 @@ class AutoScheduler {
       ),
     );
     interrupted.addAll(Map<String, String>.from(data['interrupted'] as Map));
+    final daily = (data['dailyProgress'] as Map?) ?? const {};
+    for (final entry in daily.entries) {
+      final value = entry.value as Map;
+      _dailyProgress[entry.key as String] = (
+        day: value['day'] as String,
+        count: value['count'] as int,
+        exhausted: value['exhausted'] as bool,
+      );
+    }
     noFreeAttempts.addAll(
       ((data['noFreeAttempts'] as Map?) ?? const {}).map(
         (key, value) => MapEntry(key as String, Set<String>.from(value as List)),
@@ -44,6 +63,11 @@ class AutoScheduler {
     final ok = await prefs.setString(storageKey, jsonEncode({
       'blocked': blockedUntil,
       'confirmedAttempts': confirmedAttempts,
+      'dailyProgress': _dailyProgress.map((key, value) => MapEntry(key, {
+        'day': value.day,
+        'count': value.count,
+        'exhausted': value.exhausted,
+      })),
       'interrupted': interrupted,
       'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
     }));
@@ -64,6 +88,7 @@ class AutoScheduler {
     required Future<TaskOutcome> Function(AccountProfile) login,
     required Future<TaskExecution> Function(AccountProfile, String) execute,
     required void Function() onUpdate,
+    String? Function(AccountProfile)? verifiedGameDay,
   }) async {
     if (_busy) return;
     _busy = true;
@@ -72,14 +97,18 @@ class AutoScheduler {
     final selectedTasks = List<String>.of(tasks);
     final checkedThisRun = <String, Set<String>>{};
     var skippedAnyTask = false;
-    bool hasPendingTask(String id, String task) =>
-        !(checkedThisRun[id]?.contains(task) ?? false);
+    bool hasPendingTask(AccountProfile profile, String task) {
+      final id = key(profile);
+      if (checkedThisRun[id]?.contains(task) ?? false) return false;
+      if (!dailyLimits.containsKey(task)) return true;
+      final day = verifiedGameDay?.call(profile);
+      final saved = _dailyProgress[jsonEncode([id, task])];
+      return day == null || saved == null || saved.day != day || !saved.exhausted;
+    }
     try {
       while (running) {
-        final pending = queue.where((p) {
-          final id = key(p);
-          return selectedTasks.any((task) => hasPendingTask(id, task));
-        }).toList();
+        final pending = queue.where((p) =>
+            selectedTasks.any((task) => hasPendingTask(p, task))).toList();
         if (pending.isEmpty) {
           status = skippedAnyTask ? 'Finished with skips' : 'Run finished';
           break;
@@ -103,16 +132,32 @@ class AutoScheduler {
           if (result != TaskOutcome.completed) { status = 'Login needs review'; running = false; break; }
           for (final task in selectedTasks) {
             if (!running) break;
-            if (!hasPendingTask(id, task)) continue;
+            if (!hasPendingTask(p, task)) continue;
             noFreeAttempts[id]?.remove(task);
             activeTask = task; interrupted[id] = task;
             await save();
             if (!running) break;
             status = 'Running'; onUpdate();
+            final day = dailyLimits.containsKey(task)
+                ? verifiedGameDay?.call(p)
+                : null;
             final execution = await execute(p, task);
             final outcome = execution.outcome;
             if (execution.confirmedAttempts < 0) {
               throw ArgumentError.value(execution.confirmedAttempts, 'confirmedAttempts');
+            }
+            if (day != null && verifiedGameDay?.call(p) == day) {
+              final dailyKey = jsonEncode([id, task]);
+              final previous = _dailyProgress[dailyKey];
+              final count = (previous?.day == day ? previous!.count : 0) +
+                  execution.confirmedAttempts;
+              final limit = dailyLimits[task];
+              _dailyProgress[dailyKey] = (
+                day: day,
+                count: count,
+                exhausted: outcome == TaskOutcome.noFreeAttempts ||
+                    (limit != null && count >= limit),
+              );
             }
             if (execution.confirmedAttempts > 0) {
               final counts = confirmedAttempts.putIfAbsent(id, () => {});
