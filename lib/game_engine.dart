@@ -8,11 +8,13 @@ class GameText {
   final double x;
   final double y;
   final double height;
+  final double right;
 
   GameText.fromMap(Map<dynamic, dynamic> m)
       : text = m['text'] as String,
         x = ((m['left'] as num) + (m['right'] as num)) / 2,
         y = ((m['top'] as num) + (m['bottom'] as num)) / 2,
+        right = (m['right'] as num).toDouble(),
         height = ((m['bottom'] as num) - (m['top'] as num)).toDouble();
 }
 
@@ -376,6 +378,7 @@ class GameEngine {
 
   Future<TaskExecution> runPrison({
     required Future<bool> Function() tapGameBack,
+    required Future<bool> Function(GameText label) ensureQuickEducation,
   }) async {
     var count = 0;
     TaskExecution uncertain() =>
@@ -405,6 +408,12 @@ class GameEngine {
       if (renown == 0) {
         if (!await _returnFromCityTask(tapGameBack)) return uncertain();
         return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: count);
+      }
+      final quick = screen.where(
+        (item) => normalize(item.text) == 'giáo dục nhanh',
+      );
+      if (quick.length != 1 || !await ensureQuickEducation(quick.single)) {
+        return uncertain();
       }
       final prompts = screen.where((item) =>
           normalize(item.text).contains('nhấp để trừng'));

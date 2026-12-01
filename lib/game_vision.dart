@@ -102,6 +102,48 @@ extension GameVision on GameEngine {
     ) != null;
   }
 
+  Future<bool> ensureQuickEducation(GameText label) async {
+    final x = label.right + 1.2 * label.height;
+    final y = label.y;
+
+    Future<bool?> checked() async {
+      final bytes = await capture();
+      final screen = bytes == null ? null : img.decodeImage(bytes);
+      if (screen == null || cancelled || label.height <= 0) return null;
+      final radius = (label.height * 0.55).round();
+      final left = x.round() - radius;
+      final top = y.round() - radius;
+      final right = x.round() + radius;
+      final bottom = y.round() + radius;
+      if (left < 0 || top < 0 || right >= screen.width ||
+          bottom >= screen.height) {
+        return null;
+      }
+      var gold = 0;
+      var dark = 0;
+      for (var row = top; row <= bottom; row++) {
+        for (var col = left; col <= right; col++) {
+          final pixel = screen.getPixel(col, row);
+          if (pixel.r >= 185 && pixel.g >= 100 &&
+              pixel.r - pixel.g >= 30 && pixel.g - pixel.b >= 45) {
+            gold++;
+          }
+          if (pixel.r < 95 && pixel.g < 85 && pixel.b < 80) dark++;
+        }
+      }
+      final area = (2 * radius + 1) * (2 * radius + 1);
+      if (gold >= area * 0.12) return true;
+      if (gold <= area * 0.02 && dark >= area * 0.75) return false;
+      return null;
+    }
+
+    final selected = await checked();
+    if (selected != false) return selected == true;
+    if (!await gameGesture(x, y)) return false;
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    return await checked() == true;
+  }
+
   Future<bool> tapGameBack() => tapImage(
     'assets/game_vision/game_back.png',
     referenceScreenWidth: 720,

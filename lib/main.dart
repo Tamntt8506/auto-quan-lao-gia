@@ -110,6 +110,7 @@ class _HomePageState extends State<HomePage>
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Nhà lao' => gameEngine.runPrison(
+            ensureQuickEducation: gameEngine.ensureQuickEducation,
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
