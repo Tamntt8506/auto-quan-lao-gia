@@ -486,6 +486,83 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
+  Future<TaskExecution> runVisits({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (!await _openCityTask('Thăm hỏi')) return uncertain();
+
+    var screen = await _waitForScreen((items) => _visitStamina(items) != null);
+    while (!cancelled) {
+      final stamina = _visitStamina(screen);
+      if (stamina == null) return uncertain();
+      if (stamina == 0) {
+        if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+        return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: count);
+      }
+      var button = _quickVisitButton(screen);
+      if (button == null) {
+        final toggles = screen.where((item) => normalize(item.text) == 'thăm nhanh');
+        if (toggles.length != 1 || !_hasLabels(screen, ['Thăm'])) {
+          return uncertain();
+        }
+        final toggle = toggles.single;
+        final checkboxX = toggle.x - (toggle.right - toggle.x) - 1.8 * toggle.height;
+        if (checkboxX <= 0 || !await gameGesture(checkboxX, toggle.y)) {
+          return uncertain();
+        }
+        screen = await _waitForScreen((items) =>
+            _visitStamina(items) == stamina && _quickVisitButton(items) != null);
+        button = _quickVisitButton(screen);
+      }
+      if (button == null || !await gameGesture(button.x, button.y)) {
+        return uncertain();
+      }
+      screen = await _waitForScreen((items) {
+        final remaining = _visitStamina(items);
+        return remaining != null && remaining < stamina;
+      });
+      final remaining = _visitStamina(screen);
+      if (remaining == null) return uncertain();
+      count += stamina - remaining;
+    }
+    return uncertain();
+  }
+
+  GameText? _quickVisitButton(List<GameText> screen) {
+    final labels = screen
+        .where((item) => normalize(item.text) == 'thăm nhanh')
+        .toList()
+      ..sort((a, b) => a.x.compareTo(b.x));
+    if (labels.length != 2) return null;
+    final toggle = labels.first;
+    final button = labels.last;
+    return button.x - toggle.x > 5 * toggle.height &&
+            (button.y - toggle.y).abs() <= toggle.height
+        ? button
+        : null;
+  }
+
+  int? _visitStamina(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Thăm hỏi', 'Thăm nhanh'])) return null;
+    final refill = screen.any((item) => normalize(item.text).startsWith('hồi phục'));
+    final timer = RegExp(r'^thể lực\s*:\s*[0-9]{2}:[0-9]{2}:[0-9]{2}$');
+    if (refill && screen.any((item) => timer.hasMatch(normalize(item.text)))) {
+      return 0;
+    }
+    if (refill) return null;
+    final ratio = RegExp(r'^thể lực\s*:\s*([0-9]+)\s*/\s*([0-9]+)$');
+    final rows = screen
+        .map((item) => ratio.firstMatch(normalize(item.text)))
+        .whereType<RegExpMatch>();
+    if (rows.length != 1) return null;
+    final current = int.parse(rows.single.group(1)!);
+    final maximum = int.parse(rows.single.group(2)!);
+    return maximum > 0 && current <= maximum ? current : null;
+  }
+
   Future<bool> _openCityTask(String task) async {
     var city = await scan();
     if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {

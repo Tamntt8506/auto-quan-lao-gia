@@ -74,7 +74,7 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Tàng Kinh Các'};
+    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các'};
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
@@ -111,6 +111,9 @@ class _HomePageState extends State<HomePage>
           ),
           'Nhà lao' => gameEngine.runPrison(
             ensureQuickEducation: gameEngine.ensureQuickEducation,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Thăm hỏi' => gameEngine.runVisits(
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
