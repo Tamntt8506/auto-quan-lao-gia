@@ -486,6 +486,64 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
+  Future<TaskExecution> runGovernmentAffairs({
+    required Future<bool> Function() openGovernmentAffairs,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (cancelled || !await openGovernmentAffairs()) return uncertain();
+
+    var screen = await _waitForScreen((items) => _governmentTurns(items) != null);
+    while (!cancelled) {
+      final turns = _governmentTurns(screen);
+      if (turns == null) return uncertain();
+      if (turns.remaining == 0) {
+        if (!await tapGameBack() ||
+            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+          return uncertain();
+        }
+        return (
+          outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+          confirmedAttempts: count,
+        );
+      }
+      final counter = turns.counter!;
+      final reward = RegExp(r'^chính tích\s*\+\s*[1-9][0-9]*$');
+      final choices = screen.where((item) =>
+          item.y > counter.y && reward.hasMatch(normalize(item.text)));
+      if (choices.length != 1) return uncertain();
+      final choice = choices.single;
+      if (!await gameGesture(choice.x, choice.y)) return uncertain();
+      screen = await _waitForScreen((items) {
+        final updated = _governmentTurns(items);
+        return updated != null && updated.remaining == turns.remaining - 1;
+      });
+      if (screen.isEmpty) return uncertain();
+      count++;
+    }
+    return uncertain();
+  }
+
+  ({int remaining, GameText? counter})? _governmentTurns(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Xử lý chính vụ'])) return null;
+    if (_hasLabels(screen, ['Chưa có chính vụ cần xử lý'])) {
+      return (remaining: 0, counter: null);
+    }
+    final pattern =
+        RegExp(r'^sự kiện chính vụ\s*:?\s*([0-9]+)\s*/\s*([0-9]+)$');
+    final counters = screen.where((item) => pattern.hasMatch(normalize(item.text)));
+    if (counters.length != 1) return null;
+    final counter = counters.single;
+    final match = pattern.firstMatch(normalize(counter.text))!;
+    final current = int.parse(match.group(1)!);
+    final maximum = int.parse(match.group(2)!);
+    return maximum > 0 && current <= maximum
+        ? (remaining: current, counter: counter)
+        : null;
+  }
+
   Future<TaskExecution> runVisits({
     required Future<bool> Function() tapGameBack,
   }) async {
