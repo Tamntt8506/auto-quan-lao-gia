@@ -231,6 +231,10 @@ class GameEngine {
     while (remaining != null && remaining > 0 && count < limit) {
       final expected = remaining - 1;
       if (!await tapRecognizedText(screen, 'Chế tạo 1 lần')) break;
+      final reward = await _waitForScreen(
+        (items) => items.any(_isSmithReward) && _hasLabels(items, ['Binh khố']),
+      );
+      if (!await _dismissSmithReward(reward)) break;
       screen = await _waitForScreen((items) => _smithFreeTurns(items) == expected);
       remaining = _smithFreeTurns(screen);
       if (remaining == null) break;
@@ -248,9 +252,24 @@ class GameEngine {
     );
   }
 
+  bool _isSmithReward(GameText item) =>
+      normalize(item.text).contains('nhận được đồ bảo hộ');
+
+  Future<bool> _dismissSmithReward(List<GameText> screen) async {
+    final headers = screen.where((item) => normalize(item.text) == 'binh khố');
+    final rewards = screen.where(_isSmithReward);
+    if (headers.length != 1 || rewards.length != 1) return false;
+    final header = headers.single;
+    final reward = rewards.single;
+    if (reward.y <= header.y) return false;
+    // The dimmed background between the screen header and the reward is clear.
+    final backgroundY = header.y + (reward.y - header.y) * 0.65;
+    return gameGesture(reward.x, backgroundY);
+  }
+
   int? _smithFreeTurns(List<GameText> screen) {
     if (!_hasLabels(screen, ['Binh khố', 'Chế tạo 1 lần', 'Chế tạo 10 lần']) ||
-        screen.any((item) => normalize(item.text).contains('nhận được đồ bảo hộ'))) {
+        screen.any(_isSmithReward)) {
       return null;
     }
     final buttons = screen.where((item) => normalize(item.text) == 'chế tạo 1 lần');
