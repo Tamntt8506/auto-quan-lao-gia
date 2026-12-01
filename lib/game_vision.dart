@@ -30,9 +30,6 @@ extension GameVision on GameEngine {
 
     if (match == null || cancelled) return false;
 
-    return await GameEngine.channel.invokeMethod<bool>(
-      'tap',
-      {'x': match.x, 'y': match.y},
-    ) ?? false;
+    return gameGesture(match.x, match.y);
   }
 }

@@ -55,6 +55,22 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "gameGesture" -> {
+                    val service = AutoAccessibilityService.instance
+                    val x = call.argument<Number>("x")?.toFloat()
+                    val y = call.argument<Number>("y")?.toFloat()
+                    val endX = call.argument<Number>("endX")?.toFloat() ?: x
+                    val endY = call.argument<Number>("endY")?.toFloat() ?: y
+
+                    if (service == null || x == null || y == null || endX == null || endY == null) {
+                        result.success(false)
+                    } else {
+                        service.gameGesture(x, y, endX, endY) { completed ->
+                            result.success(completed)
+                        }
+                    }
+                }
+
                 "testGameOCR" -> {
                     val service = AutoAccessibilityService.instance
                     val gameIntent = packageManager.getLaunchIntentForPackage(

@@ -105,6 +105,47 @@ class AutoAccessibilityService : AccessibilityService() {
             }
         }
     }
+    fun gameGesture(
+        x: Float,
+        y: Float,
+        endX: Float,
+        endY: Float,
+        callback: (Boolean) -> Unit
+    ) {
+        val gamePackage = "com.szckhd.jwgly.azvn"
+        if (foregroundPackage != gamePackage) {
+            callback(false)
+            return
+        }
+        val bounds = resources.displayMetrics
+        if (x !in 0f..<bounds.widthPixels.toFloat() ||
+            endX !in 0f..<bounds.widthPixels.toFloat() ||
+            y !in 0f..<bounds.heightPixels.toFloat() ||
+            endY !in 0f..<bounds.heightPixels.toFloat()
+        ) {
+            callback(false)
+            return
+        }
+        val isTap = x == endX && y == endY
+        val path = Path().apply {
+            moveTo(x, y)
+            if (!isTap) lineTo(endX, endY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, if (isTap) 100 else 350))
+            .build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) {
+                callback(foregroundPackage == gamePackage)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription) {
+                callback(false)
+            }
+        }, null)
+        if (!accepted) callback(false)
+    }
+
     fun tap(x: Float, y: Float): Boolean {
         val currentPackage = foregroundPackage ?: return false
         if (currentPackage != "com.szckhd.jwgly.azvn" && currentPackage != packageName) {

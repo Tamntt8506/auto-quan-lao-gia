@@ -1,14 +1,19 @@
 ﻿import 'package:flutter/services.dart';
 
+import 'account_profile.dart';
+import 'auto_scheduler.dart';
+
 class GameText {
   final String text;
   final double x;
   final double y;
+  final double height;
 
   GameText.fromMap(Map<dynamic, dynamic> m)
       : text = m['text'] as String,
         x = ((m['left'] as num) + (m['right'] as num)) / 2,
-        y = ((m['top'] as num) + (m['bottom'] as num)) / 2;
+        y = ((m['top'] as num) + (m['bottom'] as num)) / 2,
+        height = ((m['bottom'] as num) - (m['top'] as num)).toDouble();
 }
 
 class GameEngine {
@@ -51,6 +56,10 @@ class GameEngine {
 
     final items = await scan();
 
+    return tapRecognizedText(items, target);
+  }
+
+  Future<bool> tapRecognizedText(List<GameText> items, String target) async {
     final matches = items.where(
       (item) => normalize(item.text) == normalize(target),
     ).toList();
@@ -58,10 +67,217 @@ class GameEngine {
     if (cancelled || matches.length != 1) return false;
 
     final item = matches.single;
+    return gameGesture(item.x, item.y);
+  }
 
-    return await channel.invokeMethod<bool>('tap', {
-      'x': item.x,
-      'y': item.y,
-    }) ?? false;
+  Future<bool> openAccountMenu({
+    required Future<bool> Function() tapRecognizedAvatar,
+  }) async {
+    var screen = await scan();
+    if (_hasLabels(screen, ['Đăng nhập Facebook', 'Đăng nhập Google'])) {
+      return true;
+    }
+
+    if (!_hasLabels(screen, ['Vào Game', 'Đổi tài khoản'])) {
+      if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
+          !await tapRecognizedAvatar()) {
+        return false;
+      }
+
+      screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
+      if (!await tapRecognizedText(screen, 'Cài đặt')) return false;
+
+      screen = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
+      if (!await tapRecognizedText(screen, 'Đổi server')) return false;
+
+      screen = await _waitForLabels(['Vào Game', 'Đổi tài khoản']);
+    }
+
+    if (!await tapRecognizedText(screen, 'Đổi tài khoản')) return false;
+    screen = await _waitForLabels(['Đăng nhập Facebook', 'Đăng nhập Google']);
+    return screen.isNotEmpty;
+  }
+
+  Future<TaskOutcome> loginSavedProfile(
+    AccountProfile profile, {
+    required Future<bool> Function() tapAvatar,
+    required Future<bool> Function() tapGameLoginButton,
+    required Future<bool> Function() tapSavedAccountsArrow,
+  }) async {
+    if (!await openAccountMenu(tapRecognizedAvatar: tapAvatar) ||
+        !await tapGameLoginButton()) {
+      return _uncertainOutcome;
+    }
+
+    final form = await _waitForLabels([
+      'Đăng nhập tài khoản game',
+      'Quên mật khẩu',
+    ]);
+    if (form.isEmpty ||
+        !await tapSavedAccountsArrow() ||
+        !await selectSavedAccount(profile)) {
+      return _uncertainOutcome;
+    }
+
+    final selected = await _waitForLabels([
+      'Đăng nhập tài khoản game',
+      'Quên mật khẩu',
+    ]);
+    final usernames = selected.where(
+      (item) => item.text.trim() == profile.username.trim(),
+    );
+    if (usernames.length != 1 ||
+        selected.any((item) =>
+            normalize(item.text).startsWith('thời gian đăng nhập')) ||
+        !await tapRecognizedText(selected, 'Đăng nhập') ||
+        !await selectServerAndEnter(profile)) {
+      return _uncertainOutcome;
+    }
+
+    final home = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
+    if (home.isEmpty || !await tapAvatar()) return _uncertainOutcome;
+    final player = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
+    if (!await tapRecognizedText(player, 'Cài đặt')) return _uncertainOutcome;
+    final settings = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
+    final serverLine = normalize('Server:${profile.serverCode}');
+    final matchingServer = settings.where(
+      (item) => normalize(item.text).replaceAll(' ', '') == serverLine,
+    );
+    return matchingServer.length == 1 && !cancelled
+        ? TaskOutcome.completed
+        : _uncertainOutcome;
+  }
+
+  TaskOutcome get _uncertainOutcome =>
+      cancelled ? TaskOutcome.interrupted : TaskOutcome.uncertain;
+
+  Future<TaskOutcome> collectImperialCourtReward() async {
+    final city = await _waitForLabels(['Về Phủ', 'Kinh Thành', 'Hoàng Cung']);
+    if (!await tapRecognizedText(city, 'Hoàng Cung')) return _uncertainOutcome;
+
+    final court = await _waitForLabels(['Hoàng Cung', 'Thoát', 'Khai Hoàng']);
+    if (!await tapRecognizedText(court, 'Khai Hoàng')) return _uncertainOutcome;
+
+    final throne = await _waitForLabels(['Khai Hoàng', 'Quan phẩm của tôi'],
+        matches: (item, label) => item == label || item.startsWith('$label:'));
+    if (_hasLabels(throne, ['Đã lĩnh'])) return TaskOutcome.completed;
+    if (!await tapRecognizedText(throne, 'Bái')) return _uncertainOutcome;
+
+    final result = await _waitForLabels(['Khai Hoàng', 'Đã lĩnh']);
+    return result.isNotEmpty && !cancelled
+        ? TaskOutcome.completed
+        : _uncertainOutcome;
+  }
+
+  Future<bool> selectSavedAccount(AccountProfile profile) async {
+    final screen = await scan();
+    final username = profile.username.trim();
+    if (!_hasLabels(screen, ['Đăng nhập tài khoản game']) ||
+        username.isEmpty ||
+        username.contains('…') ||
+        username.contains('...')) {
+      return false;
+    }
+
+    final savedLoginTimes = screen.where(
+      (item) => normalize(item.text).startsWith('thời gian đăng nhập'),
+    );
+    final rows = screen.where(
+      (item) =>
+          item.text.trim() == username &&
+          savedLoginTimes.any((label) =>
+              label.y > item.y &&
+              label.y - item.y <= 3 * item.height &&
+              label.x > item.x - item.height),
+    );
+    if (cancelled || rows.length != 1) return false;
+    final row = rows.single;
+    return gameGesture(row.x, row.y);
+  }
+
+  Future<bool> selectServerAndEnter(AccountProfile profile) async {
+    final screen = await _waitForLabels(['Vào Game', 'Đổi server']);
+    if (!await tapRecognizedText(screen, 'Đổi server')) return false;
+
+    final tabs = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
+    if (!await tapRecognizedText(tabs, 'Server của tôi')) return false;
+
+    final list = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
+    final code = normalize(profile.serverCode);
+    final rows = list.where((item) => normalize(item.text) == code);
+    if (cancelled || rows.length != 1) return false;
+
+    final row = rows.single;
+    final character = profile.character.trim();
+    if (character.isNotEmpty) {
+      final nameMatches = list.where((item) =>
+          item.text.trim() == character &&
+          item.x < row.x &&
+          item.y >= row.y &&
+          item.y - row.y <= 2 * row.height);
+      if (nameMatches.length != 1) return false;
+    }
+
+    if (!await gameGesture(row.x, row.y)) return false;
+    final verified = await _waitForLabels([
+      'Vào Game',
+      'Đổi tài khoản',
+      profile.serverCode,
+    ]);
+    if (_hasLabels(verified, ['Danh sách Server']) ||
+        verified.where((item) => normalize(item.text) == code).length != 1) {
+      return false;
+    }
+    return tapRecognizedText(verified, 'Vào Game');
+  }
+
+  bool _hasLabels(
+    List<GameText> screen,
+    List<String> labels, {
+    bool Function(String, String)? matches,
+  }) {
+    final recognized = screen.map((item) => normalize(item.text)).toSet();
+    return labels.every((label) {
+      final target = normalize(label);
+      return (matches == null ? recognized.contains(target) :
+          recognized.any((item) => matches(item, target))) ||
+          (target == 'đăng nhập facebook' && recognized.contains('f $target')) ||
+          (target == 'đăng nhập google' && recognized.contains('g $target'));
+    });
+  }
+
+  Future<List<GameText>> _waitForLabels(
+    List<String> labels, {
+    bool Function(String, String)? matches,
+  }) async {
+    final timer = Stopwatch()..start();
+    while (!cancelled && timer.elapsed < const Duration(seconds: 12)) {
+      try {
+        final screen = await scan();
+        if (!cancelled && _hasLabels(screen, labels, matches: matches)) {
+          return screen;
+        }
+      } on PlatformException catch (error) {
+        if (error.code != 'SCAN_FAILED') rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    return [];
+  }
+
+  Future<bool> gameGesture(
+    double x,
+    double y, {
+    double? endX,
+    double? endY,
+  }) async {
+    if (cancelled) return false;
+    final completed = await channel.invokeMethod<bool>('gameGesture', {
+      'x': x,
+      'y': y,
+      'endX': ?endX,
+      'endY': ?endY,
+    }).timeout(const Duration(seconds: 5));
+    return !cancelled && completed == true;
   }
 }
