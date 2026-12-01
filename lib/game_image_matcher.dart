@@ -12,11 +12,26 @@ class GameImageMatcher {
     Uint8List screenBytes,
     Uint8List templateBytes, {
     double threshold = 0.94,
+    int? referenceScreenWidth,
   }) {
     final screen = img.decodeImage(screenBytes);
-    final template = img.decodeImage(templateBytes);
+    final source = img.decodeImage(templateBytes);
 
-    if (screen == null || template == null) return null;
+    if (screen == null || source == null) return null;
+    if (referenceScreenWidth != null && referenceScreenWidth <= 0) {
+      return null;
+    }
+    final template = referenceScreenWidth == null ||
+            referenceScreenWidth == screen.width
+        ? source
+        : img.copyResize(
+            source,
+            width: math.max(
+              1,
+              (source.width * screen.width / referenceScreenWidth).round(),
+            ),
+            interpolation: img.Interpolation.average,
+          );
 
     final w = template.width;
     final h = template.height;
