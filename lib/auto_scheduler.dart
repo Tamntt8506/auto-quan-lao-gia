@@ -4,10 +4,12 @@ import 'account_profile.dart';
 
 enum TaskOutcome { completed, noFreeAttempts, interrupted, duplicateLogin, uncertain }
 
+typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
+
 class AutoScheduler {
   static const storageKey = 'auto_scheduler_v1';
   final Map<String, int> blockedUntil = {};
-  final Map<String, Set<String>> completed = {};
+  final Map<String, Map<String, int>> confirmedAttempts = {};
   final Map<String, String> interrupted = {};
   final Map<String, Set<String>> noFreeAttempts = {};
   bool running = false;
@@ -23,8 +25,12 @@ class AutoScheduler {
     if (raw == null) return;
     final data = jsonDecode(raw) as Map<String, dynamic>;
     blockedUntil.addAll(Map<String, int>.from(data['blocked'] as Map));
-    completed.addAll((data['completed'] as Map).map((k, v) =>
-        MapEntry(k as String, Set<String>.from(v as List))));
+    confirmedAttempts.addAll(
+      ((data['confirmedAttempts'] as Map?) ?? const {}).map(
+        (key, value) =>
+            MapEntry(key as String, Map<String, int>.from(value as Map)),
+      ),
+    );
     interrupted.addAll(Map<String, String>.from(data['interrupted'] as Map));
     noFreeAttempts.addAll(
       ((data['noFreeAttempts'] as Map?) ?? const {}).map(
@@ -37,7 +43,7 @@ class AutoScheduler {
     final prefs = await SharedPreferences.getInstance();
     final ok = await prefs.setString(storageKey, jsonEncode({
       'blocked': blockedUntil,
-      'completed': completed.map((k, v) => MapEntry(k, v.toList())),
+      'confirmedAttempts': confirmedAttempts,
       'interrupted': interrupted,
       'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
     }));
@@ -56,7 +62,7 @@ class AutoScheduler {
     required List<AccountProfile> profiles,
     required List<String> tasks,
     required Future<TaskOutcome> Function(AccountProfile) login,
-    required Future<TaskOutcome> Function(AccountProfile, String) execute,
+    required Future<TaskExecution> Function(AccountProfile, String) execute,
     required void Function() onUpdate,
   }) async {
     if (_busy) return;
@@ -64,10 +70,10 @@ class AutoScheduler {
     running = true;
     final queue = profiles.where((p) => p.selected).toList();
     final selectedTasks = List<String>.of(tasks);
-    final skippedThisRun = <String, Set<String>>{};
+    final checkedThisRun = <String, Set<String>>{};
+    var skippedAnyTask = false;
     bool hasPendingTask(String id, String task) =>
-        !(completed[id]?.contains(task) ?? false) &&
-        !(skippedThisRun[id]?.contains(task) ?? false);
+        !(checkedThisRun[id]?.contains(task) ?? false);
     try {
       while (running) {
         final pending = queue.where((p) {
@@ -75,7 +81,7 @@ class AutoScheduler {
           return selectedTasks.any((task) => hasPendingTask(id, task));
         }).toList();
         if (pending.isEmpty) {
-          status = skippedThisRun.isEmpty ? 'Completed' : 'Finished with skips';
+          status = skippedAnyTask ? 'Finished with skips' : 'Run finished';
           break;
         }
         final ready = pending.where((p) => remaining(p) == Duration.zero).toList();
@@ -103,18 +109,28 @@ class AutoScheduler {
             await save();
             if (!running) break;
             status = 'Running'; onUpdate();
-            final outcome = await execute(p, task);
+            final execution = await execute(p, task);
+            final outcome = execution.outcome;
+            if (execution.confirmedAttempts < 0) {
+              throw ArgumentError.value(execution.confirmedAttempts, 'confirmedAttempts');
+            }
+            if (execution.confirmedAttempts > 0) {
+              final counts = confirmedAttempts.putIfAbsent(id, () => {});
+              counts.update(task, (previous) => previous + execution.confirmedAttempts,
+                  ifAbsent: () => execution.confirmedAttempts);
+              await save();
+              onUpdate();
+            }
             if (outcome == TaskOutcome.duplicateLogin) {
               await _block(p); onUpdate(); break;
             }
             if (!running) break;
             if (outcome == TaskOutcome.completed ||
                 outcome == TaskOutcome.noFreeAttempts) {
-              if (outcome == TaskOutcome.completed) {
-                completed.putIfAbsent(id, () => <String>{}).add(task);
-              } else {
+              checkedThisRun.putIfAbsent(id, () => <String>{}).add(task);
+              if (outcome == TaskOutcome.noFreeAttempts) {
                 noFreeAttempts.putIfAbsent(id, () => <String>{}).add(task);
-                skippedThisRun.putIfAbsent(id, () => <String>{}).add(task);
+                skippedAnyTask = true;
               }
               interrupted.remove(id);
               await save();

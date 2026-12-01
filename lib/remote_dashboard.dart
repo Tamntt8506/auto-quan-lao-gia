@@ -121,32 +121,30 @@ class _AutoModeShellState extends State<AutoModeShell> {
 
   Widget profileProgress(AutoScheduler saved, AccountProfile profile) {
     final key = saved.key(profile);
-    final finished = saved.completed[key] ?? const <String>{};
+    final counts = saved.confirmedAttempts[key] ?? const <String, int>{};
     final interrupted = saved.interrupted[key];
     final noFreeAttempts = saved.noFreeAttempts[key] ?? const <String>{};
     final waiting = saved.remaining(profile);
-    final finishedCount = tasks.where(finished.contains).length;
+    final total = counts.values.fold(0, (sum, count) => sum + count);
 
     return ExpansionTile(
       title: Text('${profile.username} · ${profile.serverCode}'),
       subtitle: Text(
         waiting > Duration.zero
             ? 'Chờ đăng nhập lại: ${(waiting.inSeconds + 59) ~/ 60} phút'
-            : 'Đã xác nhận ${finishedCount}/${tasks.length} nhóm nhiệm vụ',
+            : 'Tổng số lượt đã thực hiện: $total',
       ),
       children: [
-        for (final task in tasks)
+        for (final task in {...tasks, ...counts.keys, ...noFreeAttempts})
           ListTile(
             dense: true,
             title: Text(task),
             subtitle: Text(
-              finished.contains(task)
-                  ? 'Đã hoàn thành'
-                  : interrupted == task
-                      ? 'Chưa xác nhận kết quả'
-                      : noFreeAttempts.contains(task)
-                          ? 'Bỏ qua: hết lượt miễn phí'
-                          : 'Chưa có kết quả',
+              [
+                'Đã thực hiện: ${counts[task] ?? 0} lượt',
+                if (interrupted == task) 'Lượt gần nhất chưa xác nhận kết quả',
+                if (noFreeAttempts.contains(task)) 'Lần kiểm tra gần nhất: hết lượt miễn phí',
+              ].join(' · '),
             ),
           ),
       ],

@@ -154,29 +154,31 @@ class GameEngine {
   TaskOutcome get _uncertainOutcome =>
       cancelled ? TaskOutcome.interrupted : TaskOutcome.uncertain;
 
-  Future<TaskOutcome> collectImperialCourtReward() async {
+  Future<TaskExecution> collectImperialCourtReward() async {
     var city = await scan();
     if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {
-      if (!await tapRecognizedText(city, 'Xuất Phủ')) return _uncertainOutcome;
+      if (!await tapRecognizedText(city, 'Xuất Phủ')) return (outcome: _uncertainOutcome, confirmedAttempts: 0);
       city = await _waitForLabels(['Về Phủ', 'Kinh Thành', 'Hoàng Cung']);
     }
     if (!_hasLabels(city, ['Về Phủ', 'Kinh Thành', 'Hoàng Cung']) ||
         !await tapRecognizedText(city, 'Hoàng Cung')) {
-      return _uncertainOutcome;
+      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
     }
 
     final court = await _waitForLabels(['Hoàng Cung', 'Thoát', 'Khai Hoàng']);
-    if (!await tapRecognizedText(court, 'Khai Hoàng')) return _uncertainOutcome;
+    if (!await tapRecognizedText(court, 'Khai Hoàng')) return (outcome: _uncertainOutcome, confirmedAttempts: 0);
 
     final throne = await _waitForLabels(['Khai Hoàng', 'Quan phẩm của tôi'],
         matches: (item, label) => item == label || item.startsWith('$label:'));
-    if (_hasLabels(throne, ['Đã lĩnh'])) return TaskOutcome.completed;
-    if (!await tapRecognizedText(throne, 'Bái')) return _uncertainOutcome;
+    if (_hasLabels(throne, ['Đã lĩnh'])) {
+      return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
+    }
+    if (!await tapRecognizedText(throne, 'Bái')) return (outcome: _uncertainOutcome, confirmedAttempts: 0);
 
     final result = await _waitForLabels(['Khai Hoàng', 'Đã lĩnh']);
     return result.isNotEmpty && !cancelled
-        ? TaskOutcome.completed
-        : _uncertainOutcome;
+        ? (outcome: TaskOutcome.completed, confirmedAttempts: 1)
+        : (outcome: _uncertainOutcome, confirmedAttempts: 0);
   }
 
   Future<bool> selectSavedAccount(AccountProfile profile) async {
