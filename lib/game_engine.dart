@@ -79,17 +79,20 @@ class GameEngine {
     }
 
     if (!_hasLabels(screen, ['Vào Game', 'Đổi tài khoản'])) {
-      if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
-          !await tapRecognizedAvatar()) {
-        return false;
+      if (!_hasLabels(screen, ['Thông tin tài khoản', 'Đổi server'])) {
+        if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
+          if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
+              !await tapRecognizedAvatar()) {
+            return false;
+          }
+          screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
+        }
+
+        if (!await tapRecognizedText(screen, 'Cài đặt')) return false;
+        screen = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
       }
 
-      screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
-      if (!await tapRecognizedText(screen, 'Cài đặt')) return false;
-
-      screen = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
       if (!await tapRecognizedText(screen, 'Đổi server')) return false;
-
       screen = await _waitForLabels(['Vào Game', 'Đổi tài khoản']);
     }
 
@@ -152,8 +155,15 @@ class GameEngine {
       cancelled ? TaskOutcome.interrupted : TaskOutcome.uncertain;
 
   Future<TaskOutcome> collectImperialCourtReward() async {
-    final city = await _waitForLabels(['Về Phủ', 'Kinh Thành', 'Hoàng Cung']);
-    if (!await tapRecognizedText(city, 'Hoàng Cung')) return _uncertainOutcome;
+    var city = await scan();
+    if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {
+      if (!await tapRecognizedText(city, 'Xuất Phủ')) return _uncertainOutcome;
+      city = await _waitForLabels(['Về Phủ', 'Kinh Thành', 'Hoàng Cung']);
+    }
+    if (!_hasLabels(city, ['Về Phủ', 'Kinh Thành', 'Hoàng Cung']) ||
+        !await tapRecognizedText(city, 'Hoàng Cung')) {
+      return _uncertainOutcome;
+    }
 
     final court = await _waitForLabels(['Hoàng Cung', 'Thoát', 'Khai Hoàng']);
     if (!await tapRecognizedText(court, 'Khai Hoàng')) return _uncertainOutcome;
