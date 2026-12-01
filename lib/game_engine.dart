@@ -256,17 +256,31 @@ class GameEngine {
     final buttons = screen.where((item) => normalize(item.text) == 'chế tạo 1 lần');
     if (buttons.length != 1) return null;
     final button = buttons.single;
-    final counters = screen.where((item) =>
+    bool belowButton(GameText item, GameText button) =>
         item.y > button.y &&
         item.y - button.y <= 4 * button.height &&
-        (item.x - button.x).abs() <= 4 * button.height);
+        (item.x - button.x).abs() <= 4 * button.height;
+    final counters = screen.where((item) => belowButton(item, button));
     final free = RegExp(r'^miễn phí hôm nay\s*:\s*([0-3])\s*/\s*1$');
+    final material = RegExp(r'^([0-9]+)\s*/\s*1$');
     final counts = <int>[];
     for (final item in counters) {
       final text = normalize(item.text);
       final match = free.firstMatch(text);
       if (match != null) counts.add(int.parse(match.group(1)!));
-      if (RegExp(r'^0\s*/\s*1$').hasMatch(text)) counts.add(0);
+      final stock = material.firstMatch(text)?.group(1);
+      if (stock == null) continue;
+      final bulkButtons = screen.where(
+        (item) => normalize(item.text) == 'chế tạo 10 lần',
+      );
+      // Both buttons show the same stock when crafting uses materials.
+      final bulkCost = RegExp('^$stock\\s*/\\s*10\$');
+      if (stock == '0' ||
+          (bulkButtons.length == 1 && screen.any((item) =>
+              belowButton(item, bulkButtons.single) &&
+              bulkCost.hasMatch(normalize(item.text))))) {
+        counts.add(0);
+      }
     }
     return counts.length == 1 ? counts.single : null;
   }
