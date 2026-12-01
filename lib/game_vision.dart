@@ -1,6 +1,9 @@
 ﻿import 'dart:typed_data';
+import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
+import 'account_profile.dart';
+import 'auto_scheduler.dart';
 import 'game_engine.dart';
 import 'game_image_matcher.dart';
 
@@ -61,7 +64,30 @@ extension GameVision on GameEngine {
     return cyan >= 7 && await gameGesture(button.x, button.y);
   }
 
-  Future<bool> tapImage(String asset, {int? referenceScreenWidth}) async {
+  Future<TaskOutcome> loginRecognizedProfile(AccountProfile profile) {
+    return loginSavedProfile(
+      profile,
+      tapAvatar: () => tapImage(
+        'assets/game_vision/profile_avatar.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
+      ),
+      tapGameLoginButton: tapGameLoginChoice,
+      tapSavedAccountsArrow: () => tapImage(
+        'assets/game_vision/saved_accounts_arrow.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
+        minimumSeparation: 0.015,
+      ),
+    );
+  }
+
+  Future<bool> tapImage(
+    String asset, {
+    int? referenceScreenWidth,
+    Rect? searchRegion,
+    double minimumSeparation = 0.03,
+  }) async {
     if (cancelled) return false;
 
     final template = await rootBundle.load(asset);
@@ -76,6 +102,8 @@ extension GameVision on GameEngine {
         template.lengthInBytes,
       ),
       referenceScreenWidth: referenceScreenWidth,
+      searchRegion: searchRegion,
+      minimumSeparation: minimumSeparation,
     );
 
     if (match == null || cancelled) return false;

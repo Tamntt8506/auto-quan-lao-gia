@@ -1,4 +1,5 @@
 ﻿import 'dart:typed_data';
+import 'dart:ui';
 import 'dart:math' as math;
 import 'package:image/image.dart' as img;
 
@@ -13,6 +14,8 @@ class GameImageMatcher {
     Uint8List templateBytes, {
     double threshold = 0.94,
     int? referenceScreenWidth,
+    Rect? searchRegion,
+    double minimumSeparation = 0.03,
   }) {
     final screen = img.decodeImage(screenBytes);
     final source = img.decodeImage(templateBytes);
@@ -38,13 +41,19 @@ class GameImageMatcher {
 
     if (w > screen.width || h > screen.height) return null;
 
+    final region = searchRegion ?? const Rect.fromLTRB(0, 0, 1, 1);
+    final minX = (screen.width * region.left).floor().clamp(0, screen.width);
+    final minY = (screen.height * region.top).floor().clamp(0, screen.height);
+    final maxX = (screen.width * region.right).ceil().clamp(0, screen.width) - w;
+    final maxY = (screen.height * region.bottom).ceil().clamp(0, screen.height) - h;
+    final searchStep = searchRegion == null ? 2 : 1;
     final step = math.max(1, math.min(w, h) ~/ 12);
     double best = 0;
     double second = 0;
     int bx = 0, by = 0;
 
-    for (int y = 0; y <= screen.height - h; y += 2) {
-      for (int x = 0; x <= screen.width - w; x += 2) {
+    for (var y = minY; y <= maxY; y += searchStep) {
+      for (var x = minX; x <= maxX; x += searchStep) {
         double error = 0;
         int count = 0;
 
@@ -78,7 +87,7 @@ class GameImageMatcher {
       }
     }
 
-    if (best < threshold || best - second < 0.03) {
+    if (best < threshold || best - second < minimumSeparation) {
       return null;
     }
 
