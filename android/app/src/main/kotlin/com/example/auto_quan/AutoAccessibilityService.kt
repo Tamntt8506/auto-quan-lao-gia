@@ -12,11 +12,6 @@ class AutoAccessibilityService : AccessibilityService() {
             private set
     }
 
-    private val allowedPackages = setOf(
-        "com.szckhd.jwgly.azvn",
-        packageName
-    )
-
     private var foregroundPackage: String? = null
 
     override fun onServiceConnected() {
@@ -111,7 +106,8 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
     fun tap(x: Float, y: Float): Boolean {
-        if (foregroundPackage !in allowedPackages) {
+        val currentPackage = foregroundPackage ?: return false
+        if (currentPackage != "com.szckhd.jwgly.azvn" && currentPackage != packageName) {
             return false
         }
 
