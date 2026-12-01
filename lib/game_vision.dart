@@ -73,6 +73,12 @@ extension GameVision on GameEngine {
         searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
       ),
       tapGameLoginButton: tapGameLoginChoice,
+      closePlayerSettings: () => tapImage(
+        'assets/game_vision/dialog_close.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0.82, 0.22, 0.98, 0.30),
+      ),
+      tapGameBack: tapGameBack,
       tapSavedAccountsArrow: () => tapImage(
         'assets/game_vision/saved_accounts_arrow.png',
         referenceScreenWidth: 720,
@@ -81,6 +87,12 @@ extension GameVision on GameEngine {
       ),
     );
   }
+
+  Future<bool> tapGameBack() => tapImage(
+    'assets/game_vision/game_back.png',
+    referenceScreenWidth: 720,
+    searchRegion: const Rect.fromLTRB(0.80, 0.04, 1, 0.12),
+  );
 
   Future<bool> tapImage(
     String asset, {

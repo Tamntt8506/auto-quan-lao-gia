@@ -1,4 +1,5 @@
 ﻿import 'game_engine.dart';
+import 'game_vision.dart';
 import 'auto_scheduler.dart';
 import 'remote_dashboard.dart';
 import 'profile_editor.dart';
@@ -57,6 +58,56 @@ class _HomePageState extends State<HomePage>
     gameEngine.stop();
     scheduler.stop();
     if (mounted) setState(() {});
+  }
+
+  bool _autoBusy = false;
+  String? _autoMessage;
+
+  Future<void> _startAuto() async {
+    if (_autoBusy || !accessibilityEnabled) return;
+    final selectedTasks = [
+      for (final task in tasks.entries)
+        if (task.value) task.key,
+    ];
+    final selectedProfiles = profiles.where((profile) => profile.selected).toList();
+    if (selectedTasks.isEmpty || selectedProfiles.isEmpty) {
+      setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
+      return;
+    }
+    if (selectedTasks.any((task) => task != 'Hoàng cung')) {
+      setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
+      return;
+    }
+
+    setState(() {
+      _autoBusy = true;
+      _autoMessage = null;
+    });
+    gameEngine.reset();
+    try {
+      await scheduler.load();
+      if (gameEngine.cancelled) return;
+      if (!await gameEngine.openGame()) {
+        if (mounted) setState(() => _autoMessage = 'Không mở được game.');
+        return;
+      }
+      if (gameEngine.cancelled) return;
+      await scheduler.run(
+        profiles: selectedProfiles,
+        tasks: selectedTasks,
+        login: gameEngine.loginRecognizedProfile,
+        execute: (_, _, _) => gameEngine.collectImperialCourtReward(
+          tapGameBack: gameEngine.tapGameBack,
+        ),
+        onUpdate: () {
+          if (mounted) setState(() {});
+        },
+      );
+    } on Exception {
+      if (mounted) setState(() => _autoMessage = 'Dừng AUTO vì không xác nhận được màn hình.');
+    } finally {
+      if (mounted) setState(() => _autoBusy = false);
+    }
   }
 
   List<AccountProfile> profiles = [];
@@ -480,9 +531,14 @@ class _HomePageState extends State<HomePage>
                     onPressed: checkAccessibility,
                     child: const Text('Kiểm tra kết nối'),
                   ),
-                  const Text(
-                    'Tự động hóa: Đang phát triển',
+                  FilledButton(
+                    onPressed: accessibilityEnabled && !_autoBusy ? _startAuto : null,
+                    child: const Text('Chạy AUTO'),
                   ),
+                  if (_autoBusy)
+                    OutlinedButton(onPressed: stopAuto, child: const Text('Dừng AUTO')),
+                  if (_autoMessage != null) Text(_autoMessage!),
+                  if (scheduler.activeTask != null) Text(scheduler.activeTask!),
                 ],
               ),
             ),
