@@ -824,49 +824,81 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
-  Future<TaskExecution> runCampaign({
+  Future<TaskExecution> runQuickResourceTask({
+    required String task,
     required int limit,
     required Future<bool> Function() tapGameBack,
   }) async {
     var count = 0;
     TaskExecution uncertain() =>
         (outcome: _uncertainOutcome, confirmedAttempts: count);
-    if (limit <= 0 || !await _openCityTask('Thảo phạt')) return uncertain();
+    final label = normalize(task);
+    final trade = label == 'thông thương';
+    if ((!trade && label != 'thảo phạt') ||
+        limit <= 0 || !await _openCityTask(task)) return uncertain();
+    final progressPattern = trade
+        ? RegExp(r'^([0-9]+)\s*[.．]\s*[^0-9\s]')
+        : RegExp(r'^vòng thứ\s+([0-9]+)$');
+    Iterable<GameText> markers(List<GameText> screen) => screen.where(
+      (item) => progressPattern.hasMatch(normalize(item.text)),
+    );
+    bool hasMap(List<GameText> screen) =>
+        _hasLabels(screen, trade ? ['Thoát', 'Quy Tắc'] : [task]);
+    final prompt = trade
+        ? 'hãy chọn cứ điểm muốn đẩy tới'
+        : 'hãy chọn số lượt mà bạn muốn đẩy tới';
+    final costLabel = trade ? 'tiêu hao ngân lượng' : 'binh lính tiêu hao';
+    final sliderOffset = trade ? 0.72 : 0.75;
+    final rewardPattern = trade
+        ? RegExp(r'^thông thương thành công\s+([0-9]+)\s+quốc gia')
+        : RegExp(r'^thảo phạt nhanh\s+([0-9]+)\s+lượt phạm nhân');
 
-    final start = await _waitForScreen((items) => _campaignRound(items) != null);
-    final round = _campaignRound(start);
-    if (round == null) return uncertain();
-    final quick = start.where((item) => normalize(item.text) == 'thảo phạt nhanh');
-    final rounds = start.where((item) => normalize(item.text) == 'vòng thứ $round');
-    if (rounds.length != 1) return uncertain();
-    final heading = rounds.single;
-    final split = start.where((item) =>
-        normalize(item.text) == 'thảo phạt' &&
+    final start = await _waitForScreen(
+      (items) => hasMap(items) && markers(items).length == 1,
+    );
+    final stage = markers(start);
+    if (stage.length != 1) return uncertain();
+    final heading = stage.single;
+    final round = int.parse(progressPattern.firstMatch(normalize(heading.text))!.group(1)!);
+    final quickButtons = start.where((item) =>
         item.x < heading.x && item.y > heading.y &&
-        start.any((next) => normalize(next.text) == 'nhanh' &&
-            next.y > item.y && next.y - item.y <= 2 * item.height &&
-            (next.x - item.x).abs() < item.height));
-    final buttons = quick.isEmpty ? split : quick;
-    if (buttons.length != 1) return uncertain();
-    final open = buttons.single;
-    if (!await gameGesture(open.x, open.y)) return uncertain();
+        normalize(item.text) == '$label nhanh');
+    GameText? open = quickButtons.length == 1 ? quickButtons.single : null;
+    if (open == null && quickButtons.isEmpty) {
+      final bottoms = start.where((item) =>
+          item.x < heading.x && item.y > heading.y && normalize(item.text) == 'nhanh');
+      if (bottoms.length != 1) return uncertain();
+      final bottom = bottoms.single;
+      final above = start.where((item) =>
+          item.y < bottom.y && bottom.y - item.y <= 3 * bottom.height &&
+          (item.x - bottom.x).abs() <= 2 * bottom.height).toList()
+        ..sort((a, b) => a.y.compareTo(b.y));
+      if (!above.map((item) => normalize(item.text)).join(' ').endsWith(label)) {
+        return uncertain();
+      }
+      open = bottom;
+    }
+    if (open == null || !await gameGesture(open.x, open.y)) return uncertain();
 
-    var screen = await _waitForScreen((items) => _campaignSelection(items) != null);
-    var selection = _campaignSelection(screen);
+    selectionOf(List<GameText> items) => _resourceSelection(
+      items, label: label, prompt: prompt, costLabel: costLabel,
+    );
+    var screen = await _waitForScreen((items) => selectionOf(items) != null);
+    var selection = selectionOf(screen);
     while (!cancelled && selection != null && selection.turns != limit) {
       final previous = selection.turns;
       final increase = previous < limit;
       final center = selection.confirm.x;
-      final controlX = center * (increase ? 1.75 : 0.25);
+      final controlX = center * (increase ? 1 + sliderOffset : 1 - sliderOffset);
       final controlY = (selection.number.y + selection.cost.y) / 2;
       if (!await gameGesture(controlX, controlY)) return uncertain();
       screen = await _waitForScreen((items) {
-        final next = _campaignSelection(items)?.turns;
+        final next = selectionOf(items)?.turns;
         return next != null &&
             (increase ? next > previous && next <= limit
                       : next < previous && next >= limit);
       });
-      selection = _campaignSelection(screen);
+      selection = selectionOf(screen);
     }
     if (selection == null || selection.turns != limit ||
         !selection.affordable ||
@@ -874,7 +906,6 @@ class GameEngine {
       return uncertain();
     }
 
-    final rewardPattern = RegExp(r'^thảo phạt nhanh\s+([0-9]+)\s+lượt phạm nhân');
     final result = await _waitForScreen((items) => items.any(
       (item) => rewardPattern.hasMatch(normalize(item.text)),
     ));
@@ -887,9 +918,14 @@ class GameEngine {
     count = actual;
     if (!await gameGesture(heading.x, open.y * 0.9)) return uncertain();
     if ((await _waitForScreen((items) =>
-        _campaignRound(items) == round + actual &&
+        hasMap(items) && markers(items).length == 1 &&
+        int.parse(progressPattern.firstMatch(
+          normalize(markers(items).single.text),
+        )!.group(1)!) == round + actual &&
         items.every((item) => !rewardPattern.hasMatch(normalize(item.text))))).isEmpty ||
-        !await _returnFromCityTask(tapGameBack)) {
+        !await _returnFromCityTask(
+          trade ? () => tapText('Thoát') : tapGameBack,
+        )) {
       return uncertain();
     }
     return (
@@ -898,23 +934,20 @@ class GameEngine {
     );
   }
 
-  int? _campaignRound(List<GameText> screen) {
-    if (!_hasLabels(screen, ['Thảo phạt'])) return null;
-    final pattern = RegExp(r'^vòng thứ\s+([0-9]+)$');
-    final rounds = screen
-        .map((item) => pattern.firstMatch(normalize(item.text)))
-        .whereType<RegExpMatch>();
-    return rounds.length == 1 ? int.parse(rounds.single.group(1)!) : null;
-  }
-
   ({int turns, GameText number, GameText cost, GameText confirm, bool affordable})?
-      _campaignSelection(List<GameText> screen) {
-    if (!_hasLabels(screen, ['Thảo phạt nhanh'])) return null;
+      _resourceSelection(
+    List<GameText> screen, {
+    required String label,
+    required String prompt,
+    required String costLabel,
+  }) {
+    if (!_hasLabels(screen, ['$label nhanh'])) return null;
     final instructions = screen.where((item) =>
-        normalize(item.text).startsWith('hãy chọn số lượt mà bạn muốn đẩy tới'));
+        normalize(item.text).startsWith(prompt));
     if (instructions.length != 1) return null;
     final costPattern = RegExp(
-      r'^binh lính tiêu hao\s*:\s*([0-9]+(?:[.,][0-9]+)?\s*[kmbt]?)\s*/\s*'
+      '^${RegExp.escape(costLabel)}'
+      r'\s*:\s*([0-9]+(?:[.,][0-9]+)?\s*[kmbt]?)\s*/\s*'
       r'([0-9]+(?:[.,][0-9]+)?\s*[kmbt]?)$',
     );
     final costs = screen.where((item) => costPattern.hasMatch(normalize(item.text)));
@@ -926,7 +959,7 @@ class GameEngine {
     final confirms = screen.where((item) =>
         item.y > cost.y && item.y - cost.y <= 10 * cost.height &&
         (item.x - cost.x).abs() <= 2 * cost.height &&
-        normalize(item.text) == 'thảo phạt');
+        normalize(item.text) == label);
     if (numbers.length != 1 || confirms.length != 1) return null;
     final amounts = costPattern.firstMatch(normalize(cost.text))!;
     double amount(String value) {
