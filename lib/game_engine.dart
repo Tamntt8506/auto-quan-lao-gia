@@ -553,73 +553,50 @@ class GameEngine {
         (outcome: _uncertainOutcome, confirmedAttempts: count);
     if (cancelled || !await openEstateBusiness()) return uncertain();
 
-    var screen = await _waitForScreen((items) => _estateBusinessRows(items) != null);
-    while (!cancelled) {
-      final rows = _estateBusinessRows(screen);
-      if (rows == null) return uncertain();
-      final index = rows.indexWhere((row) => row.remaining > 0);
-      if (index == -1) {
-        if (!await tapGameBack() ||
-            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
-          return uncertain();
-        }
-        return (
-          outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
-          confirmedAttempts: count,
-        );
+    bool exhausted(List<GameText> screen) =>
+        _hasLabels(screen, ['Kinh doanh tư sản']) &&
+        screen.where((item) => normalize(item.text) == 'hồi phục').length == 3;
+    final screen = await _waitForScreen((items) =>
+        _hasLabels(items, ['Kinh doanh tư sản']) &&
+        (exhausted(items) || _estateQuickCollection(items) != null));
+    if (screen.isEmpty) return uncertain();
+    if (!exhausted(screen)) {
+      final button = _estateQuickCollection(screen);
+      if (button == null || !await gameGesture(button.x, button.y)) {
+        return uncertain();
       }
-
-      final row = rows[index];
-      final endY = index + 1 < rows.length
-          ? rows[index + 1].label.y
-          : row.label.y + (row.label.y - rows[index - 1].label.y);
-      final buttons = screen.where((item) =>
-          normalize(item.text) == 'kinh doanh' &&
-          item.y > row.label.y &&
-          item.y < endY &&
-          item.x > row.label.right);
-      if (buttons.length != 1) return uncertain();
-      final button = buttons.single;
-      if (!await gameGesture(button.x, button.y)) return uncertain();
-
-      screen = await _waitForScreen((items) {
-        final updated = _estateBusinessRows(items);
-        return updated != null && updated[index].remaining < row.remaining;
-      });
-      final updated = _estateBusinessRows(screen);
-      if (updated == null) return uncertain();
-      count += row.remaining - updated[index].remaining;
+      if ((await _waitForScreen(exhausted)).isEmpty) return uncertain();
+      count = 1;
     }
-    return uncertain();
+    if (!await tapGameBack() ||
+        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+      return uncertain();
+    }
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
   }
 
-  List<({int remaining, GameText label})>? _estateBusinessRows(
-    List<GameText> screen,
-  ) {
-    if (!_hasLabels(screen, ['Kinh doanh tư sản'])) return null;
-    final ratio = RegExp(r'^([0-9]+)\s*/\s*([0-9]+)$');
-    final timer = RegExp(r'^[0-9]{2}:[0-9]{2}:[0-9]{2}$');
-    final rows = <({int remaining, GameText label})>[];
-    for (final title in [
-      'kinh doanh thương sản:',
-      'kinh doanh nông sản:',
-      'chiêu mộ binh lính:',
-    ]) {
-      final matches = screen.where((item) => normalize(item.text).startsWith(title));
-      if (matches.length != 1) return null;
-      final label = matches.single;
-      final value = normalize(label.text).substring(title.length).trim();
-      final match = ratio.firstMatch(value);
-      if (match == null && !timer.hasMatch(value)) return null;
-      final remaining = match == null ? 0 : int.parse(match.group(1)!);
-      final capacity = match == null ? 1 : int.parse(match.group(2)!);
-      if (capacity <= 0 || remaining > capacity ||
-          (rows.isNotEmpty && rows.last.label.y >= label.y)) {
-        return null;
-      }
-      rows.add((remaining: remaining, label: label));
-    }
-    return rows;
+  ({double x, double y})? _estateQuickCollection(List<GameText> screen) {
+    final business = screen.where((item) => normalize(item.text) == 'kinh doanh');
+    if (business.isEmpty) return null;
+    bool belowBusiness(GameText item) =>
+        business.every((button) => item.y > button.y && item.x < button.x);
+    final full = screen.where((item) =>
+        belowBusiness(item) && normalize(item.text) == 'trưng thu nhanh');
+    if (full.length == 1) return (x: full.single.x, y: full.single.y);
+    final tops = screen.where((item) =>
+        belowBusiness(item) && normalize(item.text) == 'trưng thu');
+    if (tops.length != 1) return null;
+    final top = tops.single;
+    final bottoms = screen.where((item) =>
+        normalize(item.text) == 'nhanh' &&
+        item.y > top.y &&
+        item.y - top.y <= 2 * top.height &&
+        (item.x - top.x).abs() <= top.height);
+    if (bottoms.length != 1) return null;
+    return (x: top.x, y: (top.y + bottoms.single.y) / 2);
   }
 
   Future<TaskExecution> runVisits({
