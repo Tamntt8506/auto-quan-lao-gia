@@ -599,6 +599,126 @@ class GameEngine {
     return (x: top.x, y: (top.y + bottoms.single.y) / 2);
   }
 
+  Future<TaskExecution> runConfidants({
+    required Future<bool> Function() openConfidants,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (cancelled || !await openConfidants()) return uncertain();
+
+    var screen = await _waitForScreen((items) => _confidantEnergy(items) != null);
+    while (!cancelled) {
+      final energy = _confidantEnergy(screen);
+      if (energy == null) return uncertain();
+      if (energy == 0) {
+        if (!await tapGameBack() ||
+            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+          return uncertain();
+        }
+        return (
+          outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+          confirmedAttempts: count,
+        );
+      }
+
+      var button = _confidantQuickButton(screen);
+      if (button == null) {
+        final toggles = screen.where(
+          (item) => normalize(item.text) == 'truyền gọi nhanh',
+        );
+        if (toggles.length != 1 ||
+            !screen.any((item) => normalize(item.text).endsWith('ngẫu nhiên'))) {
+          return uncertain();
+        }
+        final toggle = toggles.single;
+        if (!await gameGesture(toggle.right + 1.2 * toggle.height, toggle.y)) {
+          return uncertain();
+        }
+        screen = await _waitForScreen((items) =>
+            _confidantEnergy(items) == energy &&
+            _confidantQuickButton(items) != null);
+        button = _confidantQuickButton(screen);
+      }
+      if (button == null || !await gameGesture(button.x, button.y)) {
+        return uncertain();
+      }
+
+      bool confirmedUse(List<GameText> items) {
+        final remaining = _confidantEnergy(items);
+        return remaining != null && remaining < energy;
+      }
+      bool confirmation(List<GameText> items) =>
+          _hasLabels(items, ['Xác nhận', 'Hủy']) &&
+          items.any((item) => normalize(item.text).contains(
+              'truyền gọi nhanh sẽ không sinh con'));
+      bool reward(List<GameText> items) =>
+          _hasLabels(items, ['Truyền gọi nhanh không sinh con']) &&
+          items.any((item) => normalize(item.text).startsWith('exp tri kỷ'));
+      screen = await _waitForScreen((items) =>
+          confirmation(items) || reward(items) || confirmedUse(items));
+      if (confirmation(screen)) {
+        if (!await tapRecognizedText(screen, 'Xác nhận')) return uncertain();
+        screen = await _waitForScreen((items) => reward(items) || confirmedUse(items));
+      }
+      if (reward(screen)) {
+        // The reward screen has a blank area below the reward cards.
+        if (!await gameGesture(button.x, button.y * 0.92)) return uncertain();
+        screen = await _waitForScreen(confirmedUse);
+      }
+      if (!confirmedUse(screen)) return uncertain();
+      count += energy - _confidantEnergy(screen)!;
+    }
+    return uncertain();
+  }
+
+  ({double x, double y})? _confidantQuickButton(List<GameText> screen) {
+    final labels = screen
+        .where((item) => normalize(item.text) == 'truyền gọi nhanh')
+        .toList()
+      ..sort((a, b) => a.x.compareTo(b.x));
+    if (labels.isEmpty || labels.length > 2) return null;
+    final toggle = labels.first;
+    bool isRightButton(GameText item) =>
+        item.x - toggle.x > 5 * toggle.height &&
+        (item.y - toggle.y).abs() < 3 * toggle.height;
+    if (labels.length == 2) {
+      final button = labels.last;
+      return isRightButton(button) ? (x: button.x, y: button.y) : null;
+    }
+    final tops = screen.where((item) =>
+        normalize(item.text) == 'truyền gọi' && isRightButton(item));
+    if (tops.length != 1) return null;
+    final top = tops.single;
+    final bottoms = screen.where((item) =>
+        normalize(item.text) == 'nhanh' &&
+        item.y > top.y &&
+        item.y - top.y <= 2 * top.height &&
+        (item.x - top.x).abs() <= 2 * top.height);
+    if (bottoms.length != 1) return null;
+    return (x: top.x, y: (top.y + bottoms.single.y) / 2);
+  }
+
+  int? _confidantEnergy(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Đã kết giao', 'Chưa kết giao', 'Tình cảm'])) {
+      return null;
+    }
+    final timer = RegExp(r'^tinh lực\s*:\s*[0-9]{2}:[0-9]{2}:[0-9]{2}$');
+    final refill = screen.any((item) => normalize(item.text).startsWith('hồi phục'));
+    if (refill) {
+      return screen.any((item) => timer.hasMatch(normalize(item.text))) ? 0 : null;
+    }
+    final ratio = RegExp(r'^tinh lực\s*:\s*([0-9]+)\s*/\s*([0-9]+)$');
+    final matches = screen
+        .map((item) => ratio.firstMatch(normalize(item.text)))
+        .whereType<RegExpMatch>();
+    if (matches.length != 1) return null;
+    final current = int.parse(matches.single.group(1)!);
+    final maximum = int.parse(matches.single.group(2)!);
+    return maximum > 0 && current <= maximum ? current : null;
+  }
+
   Future<TaskExecution> runVisits({
     required Future<bool> Function() tapGameBack,
   }) async {
