@@ -824,6 +824,126 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
+  Future<TaskExecution> runCampaign({
+    required int limit,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (limit <= 0 || !await _openCityTask('Thảo phạt')) return uncertain();
+
+    final start = await _waitForScreen((items) => _campaignRound(items) != null);
+    final round = _campaignRound(start);
+    if (round == null) return uncertain();
+    final quick = start.where((item) => normalize(item.text) == 'thảo phạt nhanh');
+    final rounds = start.where((item) => normalize(item.text) == 'vòng thứ $round');
+    if (rounds.length != 1) return uncertain();
+    final heading = rounds.single;
+    final split = start.where((item) =>
+        normalize(item.text) == 'thảo phạt' &&
+        item.x < heading.x && item.y > heading.y &&
+        start.any((next) => normalize(next.text) == 'nhanh' &&
+            next.y > item.y && next.y - item.y <= 2 * item.height &&
+            (next.x - item.x).abs() < item.height));
+    final buttons = quick.isEmpty ? split : quick;
+    if (buttons.length != 1) return uncertain();
+    final open = buttons.single;
+    if (!await gameGesture(open.x, open.y)) return uncertain();
+
+    var screen = await _waitForScreen((items) => _campaignSelection(items) != null);
+    var selection = _campaignSelection(screen);
+    while (!cancelled && selection != null && selection.turns != limit) {
+      final previous = selection.turns;
+      final increase = previous < limit;
+      final center = selection.confirm.x;
+      final controlX = center * (increase ? 1.75 : 0.25);
+      final controlY = (selection.number.y + selection.cost.y) / 2;
+      if (!await gameGesture(controlX, controlY)) return uncertain();
+      screen = await _waitForScreen((items) {
+        final next = _campaignSelection(items)?.turns;
+        return next != null &&
+            (increase ? next > previous && next <= limit
+                      : next < previous && next >= limit);
+      });
+      selection = _campaignSelection(screen);
+    }
+    if (selection == null || selection.turns != limit ||
+        !selection.affordable ||
+        !await gameGesture(selection.confirm.x, selection.confirm.y)) {
+      return uncertain();
+    }
+
+    final rewardPattern = RegExp(r'^thảo phạt nhanh\s+([0-9]+)\s+lượt phạm nhân');
+    final result = await _waitForScreen((items) => items.any(
+      (item) => rewardPattern.hasMatch(normalize(item.text)),
+    ));
+    final rewards = result
+        .map((item) => rewardPattern.firstMatch(normalize(item.text)))
+        .whereType<RegExpMatch>();
+    if (rewards.length != 1) return uncertain();
+    final actual = int.parse(rewards.single.group(1)!);
+    if (actual <= 0 || actual > limit) return uncertain();
+    count = actual;
+    if (!await gameGesture(heading.x, open.y * 0.9)) return uncertain();
+    if ((await _waitForScreen((items) =>
+        _campaignRound(items) == round + actual &&
+        items.every((item) => !rewardPattern.hasMatch(normalize(item.text))))).isEmpty ||
+        !await _returnFromCityTask(tapGameBack)) {
+      return uncertain();
+    }
+    return (
+      outcome: count == limit ? TaskOutcome.completed : _uncertainOutcome,
+      confirmedAttempts: count,
+    );
+  }
+
+  int? _campaignRound(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Thảo phạt'])) return null;
+    final pattern = RegExp(r'^vòng thứ\s+([0-9]+)$');
+    final rounds = screen
+        .map((item) => pattern.firstMatch(normalize(item.text)))
+        .whereType<RegExpMatch>();
+    return rounds.length == 1 ? int.parse(rounds.single.group(1)!) : null;
+  }
+
+  ({int turns, GameText number, GameText cost, GameText confirm, bool affordable})?
+      _campaignSelection(List<GameText> screen) {
+    if (!_hasLabels(screen, ['Thảo phạt nhanh'])) return null;
+    final instructions = screen.where((item) =>
+        normalize(item.text).startsWith('hãy chọn số lượt mà bạn muốn đẩy tới'));
+    if (instructions.length != 1) return null;
+    final costPattern = RegExp(
+      r'^binh lính tiêu hao\s*:\s*([0-9]+(?:[.,][0-9]+)?\s*[kmbt]?)\s*/\s*'
+      r'([0-9]+(?:[.,][0-9]+)?\s*[kmbt]?)$',
+    );
+    final costs = screen.where((item) => costPattern.hasMatch(normalize(item.text)));
+    if (costs.length != 1) return null;
+    final cost = costs.single;
+    final numbers = screen.where((item) =>
+        item.y > instructions.single.y && item.y < cost.y &&
+        RegExp(r'^[0-9]+$').hasMatch(normalize(item.text)));
+    final confirms = screen.where((item) =>
+        item.y > cost.y && item.y - cost.y <= 10 * cost.height &&
+        (item.x - cost.x).abs() <= 2 * cost.height &&
+        normalize(item.text) == 'thảo phạt');
+    if (numbers.length != 1 || confirms.length != 1) return null;
+    final amounts = costPattern.firstMatch(normalize(cost.text))!;
+    double amount(String value) {
+      final unit = value.trim().split('').last;
+      final scale = {'k': 1e3, 'm': 1e6, 'b': 1e9, 't': 1e12}[unit];
+      final digits = scale == null ? value : value.trim().substring(0, value.trim().length - 1);
+      return double.parse(digits.trim().replaceAll(',', '.')) * (scale ?? 1);
+    }
+    return (
+      turns: int.parse(normalize(numbers.single.text)),
+      number: numbers.single,
+      cost: cost,
+      confirm: confirms.single,
+      affordable: amount(amounts.group(1)!) <= amount(amounts.group(2)!),
+    );
+  }
+
   Future<TaskExecution> runVisits({
     required Future<bool> Function() tapGameBack,
   }) async {

@@ -74,10 +74,20 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Phủ trạch', 'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các'};
+    const supported = {'Phủ trạch', 'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các', 'Thảo phạt'};
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
+    }
+
+    final requestedLimits = <String, int>{};
+    for (final task in selectedTasks.where(AutoScheduler.configurableLimits.contains)) {
+      final count = int.tryParse(_attemptInputs[task]!.text.trim());
+      if (count == null || count < 1) {
+        setState(() => _autoMessage = 'Nhập số lượt lớn hơn 0 cho $task.');
+        return;
+      }
+      requestedLimits[task] = count;
     }
 
     setState(() {
@@ -96,6 +106,7 @@ class _HomePageState extends State<HomePage>
       await scheduler.run(
         profiles: selectedProfiles,
         tasks: selectedTasks,
+        requestedLimits: requestedLimits,
         login: gameEngine.loginRecognizedProfile,
         execute: (profile, task, limit) => switch (task) {
           'Phủ trạch' => gameEngine.runEstate(
@@ -123,6 +134,10 @@ class _HomePageState extends State<HomePage>
           ),
           'Nhà lao' => gameEngine.runPrison(
             ensureQuickEducation: gameEngine.ensureQuickEducation,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Thảo phạt' => gameEngine.runCampaign(
+            limit: limit!,
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Thăm hỏi' => gameEngine.runVisits(
