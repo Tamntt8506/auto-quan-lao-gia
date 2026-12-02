@@ -39,6 +39,11 @@ class AutoAccessibilityService : AccessibilityService() {
 
     fun captureGameScreen(
         callback: (android.graphics.Bitmap?) -> Unit
+    ) = captureGameScreen(retryOnInterval = true, callback = callback)
+
+    private fun captureGameScreen(
+        retryOnInterval: Boolean,
+        callback: (android.graphics.Bitmap?) -> Unit
     ) {
         if (android.os.Build.VERSION.SDK_INT < 30 ||
             foregroundPackage != "com.szckhd.jwgly.azvn") {
@@ -70,7 +75,13 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    callback(null)
+                    if (retryOnInterval && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            captureGameScreen(retryOnInterval = false, callback = callback)
+                        }, 400)
+                    } else {
+                        callback(null)
+                    }
                 }
             }
         )

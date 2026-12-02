@@ -49,6 +49,7 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var taps = 0;
     var cyan = false;
+    var obscured = false;
 
     Map<String, Object> label(String text, int y) => {
       'text': text,
@@ -62,7 +63,7 @@ void main() {
       switch (call.method) {
         case 'scanGame':
           return [
-            label('Đăng nhập tài khoản yun', 40),
+            if (!obscured) label('Đăng nhập tài khoản yun', 40),
             label('f Đăng nhập Facebook', 80),
             label('G Đăng nhập Google', 120),
           ];
@@ -88,5 +89,36 @@ void main() {
     cyan = true;
     expect(await engine.tapGameLoginChoice(), isTrue);
     expect(taps, 1);
+
+    obscured = true;
+    expect(await engine.tapGameLoginChoice(), isTrue);
+    expect(taps, 2);
+  });
+
+  test('Account form submits the foreground button over matching background text', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final taps = <Object?>[];
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      expect(call.method, 'gameGesture');
+      taps.add(call.arguments['y']);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    GameText label(String text, int x, int y) => GameText.fromMap({
+      'text': text,
+      'left': x - 40,
+      'right': x + 40,
+      'top': y - 12,
+      'bottom': y + 12,
+    });
+
+    expect(await GameEngine().tapAccountFormSubmit([
+      label('Đăng nhập tài khoản game', 286, 428),
+      label('Quên mật khẩu', 405, 729),
+      label('Đăng nhập', 286, 950),
+      label('Đăng nhập', 286, 834),
+    ]), isTrue);
+    expect(taps, [834]);
   });
 }

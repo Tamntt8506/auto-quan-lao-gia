@@ -27,24 +27,31 @@ extension GameVision on GameEngine {
     final google = labels.where(
       (label) => normalize(label.text).endsWith('đăng nhập google'),
     );
-    if (game.length != 1 || facebook.length != 1 || google.length != 1) {
+    if (game.length > 1 || facebook.length != 1 || google.length != 1) {
       return false;
     }
-    final button = game.single;
-    if (button.y >= facebook.single.y || facebook.single.y >= google.single.y) {
+    final facebookButton = facebook.single;
+    final googleButton = google.single;
+    final spacing = googleButton.y - facebookButton.y;
+    if (spacing <= 0) return false;
+    final candidate = game.singleOrNull;
+    final centerX = candidate?.x ?? facebookButton.x;
+    final centerY = candidate?.y ?? facebookButton.y - spacing;
+    final height = candidate?.height ?? facebookButton.height;
+    if (centerY >= facebookButton.y) {
       return false;
     }
 
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
-    if (screen == null || cancelled || button.height <= 0) return false;
+    if (screen == null || cancelled || height <= 0) return false;
 
     // Sample the button fill just above and below its OCR label.
     var cyan = 0;
     for (final dy in [-0.8, 0.8]) {
       for (final dx in [-2.0, -1.0, 0.0, 1.0, 2.0]) {
-        final x = (button.x + dx * button.height).round();
-        final y = (button.y + dy * button.height).round();
+        final x = (centerX + dx * height).round();
+        final y = (centerY + dy * height).round();
         if (x < 0 || y < 0 || x >= screen.width || y >= screen.height) {
           return false;
         }
@@ -61,7 +68,7 @@ extension GameVision on GameEngine {
       }
     }
 
-    return cyan >= 7 && await gameGesture(button.x, button.y);
+    return cyan >= 7 && await gameGesture(centerX, centerY);
   }
 
   Future<TaskOutcome> loginRecognizedProfile(AccountProfile profile) {
@@ -79,13 +86,33 @@ extension GameVision on GameEngine {
         searchRegion: const Rect.fromLTRB(0.82, 0.22, 0.98, 0.30),
       ),
       tapGameBack: tapGameBack,
-      tapSavedAccountsArrow: () => tapImage(
+      tapSavedAccountsArrow: tapSavedAccountsArrow,
+    );
+  }
+
+  Future<bool> tapSavedAccountsArrow() async {
+    final labels = await scan();
+    final title = labels.where(
+      (item) => normalize(item.text) == 'đăng nhập tài khoản game',
+    ).singleOrNull;
+    final recovery = labels.where(
+      (item) => normalize(item.text) == 'quên mật khẩu',
+    ).singleOrNull;
+    if (title == null || recovery == null ||
+        recovery.x <= title.x || recovery.y <= title.y) {
+      return false;
+    }
+    if (await tapImage(
         'assets/game_vision/saved_accounts_arrow.png',
         referenceScreenWidth: 720,
         searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
         minimumSeparation: 0.015,
-      ),
-    );
+    )) return true;
+
+    // The username field lies between the title and recovery link.
+    final x = title.x + 1.32 * (recovery.x - title.x);
+    final y = title.y + 0.46 * (recovery.y - title.y);
+    return gameGesture(x, y);
   }
 
   Future<bool?> exileReadyBadge() async {

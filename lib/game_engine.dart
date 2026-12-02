@@ -81,12 +81,13 @@ class GameEngine {
     bool accountPicker(List<GameText> items) => _hasLabels(items, accountOptions);
     var screen = await _waitForScreen((items) =>
         accountPicker(items) ||
+        _isAccountForm(items) ||
         _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
     if (screen.isEmpty) return false;
-    if (accountPicker(screen)) {
+    if (accountPicker(screen) || _isAccountForm(screen)) {
       return true;
     }
 
@@ -114,6 +115,9 @@ class GameEngine {
     screen = await _waitForScreen(accountPicker);
     return screen.isNotEmpty;
   }
+
+  bool _isAccountForm(List<GameText> screen) =>
+      _hasLabels(screen, ['Đăng nhập tài khoản game', 'Quên mật khẩu']);
 
   ({double x, double y})? _accountSwitchOnEntry(List<GameText> screen) {
     final pattern = RegExp(r'^đổi\s*tài\s*khoản[\s:›»>]*$');
@@ -165,7 +169,9 @@ class GameEngine {
     loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
     if (!await openAccountMenu(tapRecognizedAvatar: tapAvatar)) return _uncertainOutcome;
     loginIssue = 'Không mở được mục Đăng nhập tài khoản game.';
-    if (!await tapGameLoginButton()) return _uncertainOutcome;
+    if (!_isAccountForm(await scan()) && !await tapGameLoginButton()) {
+      return _uncertainOutcome;
+    }
 
     final form = await _waitForLabels([
       'Đăng nhập tài khoản game',
@@ -190,7 +196,7 @@ class GameEngine {
     if (usernames.length != 1 ||
         selected.any((item) =>
             normalize(item.text).startsWith('thời gian đăng nhập')) ||
-        !await tapRecognizedText(selected, 'Đăng nhập')) {
+        !await tapAccountFormSubmit(selected)) {
       return _uncertainOutcome;
     }
     loginIssue = 'Không chọn hoặc xác minh được server trước khi vào game.';
@@ -216,6 +222,25 @@ class GameEngine {
     if (ready.isEmpty || cancelled) return _uncertainOutcome;
     loginIssue = null;
     return TaskOutcome.completed;
+  }
+
+  Future<bool> tapAccountFormSubmit(List<GameText> screen) async {
+    if (!_isAccountForm(screen)) return false;
+    final recovery = screen.where(
+      (item) => normalize(item.text) == 'quên mật khẩu',
+    ).singleOrNull;
+    if (recovery == null) return false;
+    final buttons = screen.where((item) =>
+        normalize(item.text) == 'đăng nhập' &&
+        item.x < recovery.x && item.y > recovery.y).toList()
+      ..sort((a, b) => a.y.compareTo(b.y));
+    if (buttons.isEmpty) return false;
+    final button = buttons.first;
+    if (button.y - recovery.y > 6 * recovery.height ||
+        (buttons.length > 1 && buttons[1].y - button.y <= button.height)) {
+      return false;
+    }
+    return gameGesture(button.x, button.y);
   }
 
   TaskOutcome get _uncertainOutcome =>
