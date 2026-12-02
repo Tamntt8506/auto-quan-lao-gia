@@ -125,7 +125,9 @@ class _AutoModeShellState extends State<AutoModeShell> {
     final interrupted = saved.interrupted[key];
     final noFreeAttempts = saved.noFreeAttempts[key] ?? const <String>{};
     final waiting = saved.remaining(profile);
-    final total = counts.values.fold(0, (sum, count) => sum + count);
+    final total = counts.entries
+        .where((entry) => !entry.key.startsWith('Phủ trạch · '))
+        .fold(0, (sum, entry) => sum + entry.value);
 
     return ExpansionTile(
       title: Text('${profile.username} · ${profile.serverCode}'),

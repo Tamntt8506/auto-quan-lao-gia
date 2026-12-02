@@ -74,7 +74,7 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các'};
+    const supported = {'Phủ trạch', 'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các'};
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
@@ -97,7 +97,19 @@ class _HomePageState extends State<HomePage>
         profiles: selectedProfiles,
         tasks: selectedTasks,
         login: gameEngine.loginRecognizedProfile,
-        execute: (_, task, limit) => switch (task) {
+        execute: (profile, task, limit) => switch (task) {
+          'Phủ trạch' => gameEngine.runEstate(
+            tapGameBack: gameEngine.tapGameBack,
+            recordActivity: (activity, count) async {
+              final counts = scheduler.confirmedAttempts.putIfAbsent(
+                scheduler.key(profile), () => <String, int>{},
+              );
+              counts.update('Phủ trạch · $activity', (previous) => previous + count,
+                ifAbsent: () => count,
+              );
+              await scheduler.save();
+            },
+          ),
           'Binh khố' => gameEngine.craftFreeEquipment(
             limit: limit!,
             tapGameBack: gameEngine.tapGameBack,

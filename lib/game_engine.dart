@@ -486,6 +486,111 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
+  Future<TaskExecution> runEstate({
+    required Future<bool> Function() tapGameBack,
+    required Future<void> Function(String activity, int count) recordActivity,
+  }) async {
+    final activities = <String, Future<TaskExecution> Function()>{
+      'Chính vụ': () => runGovernmentAffairs(
+        openGovernmentAffairs: () => _openEstateActivity(['Sư gia', 'Tiểu Sư Gia']),
+        tapGameBack: tapGameBack,
+      ),
+      'Hoa An': () => runEstateBusiness(
+        openEstateBusiness: () => _openEstateActivity(['Hoa An']),
+        tapGameBack: tapGameBack,
+      ),
+      'Tri Kỷ': () => runConfidants(
+        openConfidants: () => _openEstateActivity(['Tri Kỷ']),
+        tapGameBack: tapGameBack,
+      ),
+      'Hài Nhi': () => _runChildren(tapGameBack),
+    };
+    var count = 0;
+    for (final activity in activities.entries) {
+      final result = await activity.value();
+      if (result.confirmedAttempts > 0) {
+        count += result.confirmedAttempts;
+        await recordActivity(activity.key, result.confirmedAttempts);
+      }
+      if (result.outcome != TaskOutcome.completed &&
+          result.outcome != TaskOutcome.noFreeAttempts) {
+        return (outcome: result.outcome, confirmedAttempts: count);
+      }
+    }
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
+  Future<bool> _openEstateActivity(List<String> labels) async {
+    final screen = await _waitForScreen((items) =>
+        _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']) &&
+        labels.any((label) => _hasLabels(items, [label])));
+    final targets = screen.where((item) => labels.any(
+        (label) => normalize(label) == normalize(item.text)));
+    if (targets.length != 1) return false;
+    return gameGesture(targets.single.x, targets.single.y);
+  }
+
+  Future<TaskExecution> _runChildren(Future<bool> Function() tapGameBack) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (!await _openEstateActivity(['Hài Nhi'])) return uncertain();
+
+    final screen = await _waitForScreen((items) => _childrenQuickButton(items) != null);
+    final button = _childrenQuickButton(screen);
+    if (button == null) return uncertain();
+    if (!button.exhausted) {
+      if (!await gameGesture(button.x, button.y)) return uncertain();
+      final after = await _waitForScreen(
+        (items) => _childrenQuickButton(items)?.exhausted == true,
+      );
+      if (after.isEmpty) return uncertain();
+      count = 1;
+    }
+    if (!await tapGameBack() ||
+        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+      return uncertain();
+    }
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
+  ({double x, double y, bool exhausted})? _childrenQuickButton(
+    List<GameText> screen,
+  ) {
+    if (!_hasLabels(screen, ['Hài nhi của tôi'])) return null;
+    final lists = screen.where((item) => normalize(item.text).startsWith('chỗ hiện tại'));
+    if (lists.length != 1) return null;
+    final list = lists.single;
+    final candidates = <({double x, double y, bool exhausted})>[];
+    for (final item in screen) {
+      if (item.y <= list.y || item.x >= list.x) continue;
+      final label = normalize(item.text);
+      if (label == 'nuôi nhanh' || label == 'hồi phục nhanh') {
+        candidates.add((x: item.x, y: item.y, exhausted: label == 'hồi phục nhanh'));
+      } else if (label == 'nuôi' || label == 'hồi phục') {
+        final suffix = screen.where((next) =>
+            normalize(next.text) == 'nhanh' &&
+            next.y > item.y &&
+            next.y - item.y <= 2 * item.height &&
+            (next.x - item.x).abs() <= item.height);
+        if (suffix.length == 1) {
+          candidates.add((
+            x: item.x,
+            y: (item.y + suffix.single.y) / 2,
+            exhausted: label == 'hồi phục',
+          ));
+        }
+      }
+    }
+    return candidates.length == 1 ? candidates.single : null;
+  }
+
   Future<TaskExecution> runGovernmentAffairs({
     required Future<bool> Function() openGovernmentAffairs,
     required Future<bool> Function() tapGameBack,
