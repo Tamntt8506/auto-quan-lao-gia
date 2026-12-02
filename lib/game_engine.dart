@@ -22,6 +22,7 @@ class GameEngine {
   static const channel = MethodChannel('auto_quan/accessibility');
 
   bool cancelled = false;
+  String? loginIssue;
 
   void stop() {
     cancelled = true;
@@ -29,6 +30,7 @@ class GameEngine {
 
   void reset() {
     cancelled = false;
+    loginIssue = null;
   }
 
   Future<bool> openGame() async {
@@ -76,18 +78,19 @@ class GameEngine {
     required Future<bool> Function() tapRecognizedAvatar,
   }) async {
     final accountOptions = ['Đăng nhập Facebook', 'Đăng nhập Google'];
+    bool accountPicker(List<GameText> items) => _hasLabels(items, accountOptions);
     var screen = await _waitForScreen((items) =>
-        _hasLabels(items, accountOptions) ||
-        _hasLabels(items, ['Vào Game', 'Đổi tài khoản']) ||
+        accountPicker(items) ||
+        _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
     if (screen.isEmpty) return false;
-    if (_hasLabels(screen, accountOptions)) {
+    if (accountPicker(screen)) {
       return true;
     }
 
-    if (!_hasLabels(screen, ['Vào Game', 'Đổi tài khoản'])) {
+    if (_accountSwitchOnEntry(screen) == null) {
       if (!_hasLabels(screen, ['Thông tin tài khoản', 'Đổi server'])) {
         if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
           if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
@@ -102,12 +105,53 @@ class GameEngine {
       }
 
       if (!await tapRecognizedText(screen, 'Đổi server')) return false;
-      screen = await _waitForLabels(['Vào Game', 'Đổi tài khoản']);
+      screen = await _waitForScreen((items) => _accountSwitchOnEntry(items) != null);
     }
 
-    if (!await tapRecognizedText(screen, 'Đổi tài khoản')) return false;
-    screen = await _waitForLabels(accountOptions);
+    final accountSwitch = _accountSwitchOnEntry(screen);
+    if (accountSwitch == null ||
+        !await gameGesture(accountSwitch.x, accountSwitch.y)) return false;
+    screen = await _waitForScreen(accountPicker);
     return screen.isNotEmpty;
+  }
+
+  ({double x, double y})? _accountSwitchOnEntry(List<GameText> screen) {
+    final pattern = RegExp(r'^đổi\s*tài\s*khoản[\s:›»>]*$');
+    final candidates = screen.where((item) {
+      final text = normalize(item.text);
+      if (pattern.hasMatch(text)) return true;
+      if (text != 'đổi' && text != 'đổi tài') return false;
+      return screen.any((next) =>
+          (next.y - item.y).abs() <= item.height &&
+          next.x > item.right && next.x - item.right <= 5 * item.height &&
+          pattern.hasMatch('$text ${normalize(next.text)}'));
+    });
+    if (candidates.length == 1) {
+      final accountSwitch = candidates.single;
+      // The server control also identifies the entry page if OCR misses Vào Game.
+      final entryControls = screen.where((item) {
+        final label = normalize(item.text);
+        return item.y < accountSwitch.y && item.x > accountSwitch.x &&
+            (label == 'vào game' || label.contains('đổi server'));
+      });
+      if (entryControls.isNotEmpty) return (x: accountSwitch.x, y: accountSwitch.y);
+    }
+    if (candidates.isNotEmpty) return null;
+
+    // On the entry page, the two bottom links sit on opposite sides.
+    final enter = screen.where((item) => normalize(item.text) == 'vào game');
+    final support = screen.where((item) =>
+        normalize(item.text).contains('liên hệ cskh'));
+    if (enter.length != 1 || support.length != 1) return null;
+    final button = enter.single;
+    final link = support.single;
+    final hasServerControl = screen.any((item) =>
+        item.y < button.y && item.x > button.x &&
+        normalize(item.text).contains('đổi server'));
+    final x = 2 * button.x - link.x;
+    if (!hasServerControl || link.y <= button.y ||
+        link.x <= button.x || x <= 0) return null;
+    return (x: x, y: link.y);
   }
 
   Future<TaskOutcome> loginSavedProfile(
@@ -118,36 +162,41 @@ class GameEngine {
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
   }) async {
-    if (!await openAccountMenu(tapRecognizedAvatar: tapAvatar) ||
-        !await tapGameLoginButton()) {
-      return _uncertainOutcome;
-    }
+    loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
+    if (!await openAccountMenu(tapRecognizedAvatar: tapAvatar)) return _uncertainOutcome;
+    loginIssue = 'Không mở được mục Đăng nhập tài khoản game.';
+    if (!await tapGameLoginButton()) return _uncertainOutcome;
 
     final form = await _waitForLabels([
       'Đăng nhập tài khoản game',
       'Quên mật khẩu',
     ]);
-    if (form.isEmpty ||
-        !await tapSavedAccountsArrow() ||
-        !await selectSavedAccount(profile)) {
+    loginIssue = 'Không mở được danh sách tài khoản đã lưu trong game.';
+    if (form.isEmpty || !await tapSavedAccountsArrow()) return _uncertainOutcome;
+    loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';
+    if (!await selectSavedAccount(profile)) {
       return _uncertainOutcome;
     }
 
-    final selected = await _waitForLabels([
-      'Đăng nhập tài khoản game',
-      'Quên mật khẩu',
-    ]);
+    final selected = await _waitForScreen((items) =>
+        _hasLabels(items, ['Đăng nhập tài khoản game', 'Quên mật khẩu']) &&
+        items.any((item) => item.text.trim() == profile.username.trim()) &&
+        items.every((item) =>
+            !normalize(item.text).startsWith('thời gian đăng nhập')));
     final usernames = selected.where(
       (item) => item.text.trim() == profile.username.trim(),
     );
+    loginIssue = 'Không xác minh được tài khoản đã chọn.';
     if (usernames.length != 1 ||
         selected.any((item) =>
             normalize(item.text).startsWith('thời gian đăng nhập')) ||
-        !await tapRecognizedText(selected, 'Đăng nhập') ||
-        !await selectServerAndEnter(profile)) {
+        !await tapRecognizedText(selected, 'Đăng nhập')) {
       return _uncertainOutcome;
     }
+    loginIssue = 'Không chọn hoặc xác minh được server trước khi vào game.';
+    if (!await selectServerAndEnter(profile)) return _uncertainOutcome;
 
+    loginIssue = 'Không xác minh được hồ sơ trên màn hình Phủ trạch.';
     final home = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
     if (home.isEmpty || !await tapAvatar()) return _uncertainOutcome;
     final player = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
@@ -164,9 +213,9 @@ class GameEngine {
       return _uncertainOutcome;
     }
     final ready = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
-    return ready.isNotEmpty && !cancelled
-        ? TaskOutcome.completed
-        : _uncertainOutcome;
+    if (ready.isEmpty || cancelled) return _uncertainOutcome;
+    loginIssue = null;
+    return TaskOutcome.completed;
   }
 
   TaskOutcome get _uncertainOutcome =>
@@ -1072,26 +1121,26 @@ class GameEngine {
   }
 
   Future<bool> selectSavedAccount(AccountProfile profile) async {
-    final screen = await scan();
     final username = profile.username.trim();
-    if (!_hasLabels(screen, ['Đăng nhập tài khoản game']) ||
-        username.isEmpty ||
+    if (username.isEmpty ||
         username.contains('…') ||
         username.contains('...')) {
       return false;
     }
 
-    final savedLoginTimes = screen.where(
-      (item) => normalize(item.text).startsWith('thời gian đăng nhập'),
-    );
-    final rows = screen.where(
+    Iterable<GameText> accountRows(List<GameText> screen) => screen.where(
       (item) =>
           item.text.trim() == username &&
-          savedLoginTimes.any((label) =>
+          screen.any((label) =>
+              normalize(label.text).startsWith('thời gian đăng nhập') &&
               label.y > item.y &&
               label.y - item.y <= 3 * item.height &&
               label.x > item.x - item.height),
     );
+    final screen = await _waitForScreen((items) =>
+        _hasLabels(items, ['Đăng nhập tài khoản game']) &&
+        accountRows(items).length == 1);
+    final rows = accountRows(screen);
     if (cancelled || rows.length != 1) return false;
     final row = rows.single;
     return gameGesture(row.x, row.y);
@@ -1104,8 +1153,10 @@ class GameEngine {
     final tabs = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
     if (!await tapRecognizedText(tabs, 'Server của tôi')) return false;
 
-    final list = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
     final code = normalize(profile.serverCode);
+    final list = await _waitForScreen((items) =>
+        _hasLabels(items, ['Danh sách Server', 'Server của tôi']) &&
+        items.any((item) => normalize(item.text) == code));
     final rows = list.where((item) => normalize(item.text) == code);
     if (cancelled || rows.length != 1) return false;
 
@@ -1121,11 +1172,9 @@ class GameEngine {
     }
 
     if (!await gameGesture(row.x, row.y)) return false;
-    final verified = await _waitForLabels([
-      'Vào Game',
-      'Đổi tài khoản',
-      profile.serverCode,
-    ]);
+    final verified = await _waitForScreen((items) =>
+        _hasLabels(items, ['Vào Game', profile.serverCode]) &&
+        _accountSwitchOnEntry(items) != null);
     if (_hasLabels(verified, ['Danh sách Server']) ||
         verified.where((item) => normalize(item.text) == code).length != 1) {
       return false;

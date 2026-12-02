@@ -107,7 +107,14 @@ class _HomePageState extends State<HomePage>
         profiles: selectedProfiles,
         tasks: selectedTasks,
         requestedLimits: requestedLimits,
-        login: gameEngine.loginRecognizedProfile,
+        login: (profile) async {
+          final outcome = await gameEngine.loginRecognizedProfile(profile);
+          final issue = gameEngine.loginIssue;
+          if (mounted && outcome == TaskOutcome.uncertain && issue != null) {
+            setState(() => _autoMessage = issue);
+          }
+          return outcome;
+        },
         execute: (profile, task, limit) => switch (task) {
           'Phủ trạch' => gameEngine.runEstate(
             tapGameBack: gameEngine.tapGameBack,

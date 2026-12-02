@@ -7,6 +7,43 @@ import 'package:image/image.dart' as img;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Entry screen opens the account picker when the switch text is missed', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var opened = false;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 20,
+      'top': y - 10,
+      'right': x + 20,
+      'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'scanGame':
+          return opened
+              ? [label('Đăng nhập Facebook', 280, 630),
+                 label('Đăng nhập Google', 280, 710)]
+              : [label('Vào Game', 285, 950),
+                 label('Đổi Server', 420, 874),
+                 label('Liên hệ CSKH', 510, 1098)];
+        case 'gameGesture':
+          expect(call.arguments['x'], 60);
+          expect(call.arguments['y'], 1098);
+          opened = true;
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    expect(await GameEngine().openAccountMenu(
+      tapRecognizedAvatar: () async => fail('Already on the game entry page'),
+    ), isTrue);
+    expect(opened, isTrue);
+  });
+
   test('Game login requires both OCR labels and the cyan button', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
