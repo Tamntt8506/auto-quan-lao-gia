@@ -544,6 +544,84 @@ class GameEngine {
         : null;
   }
 
+  Future<TaskExecution> runEstateBusiness({
+    required Future<bool> Function() openEstateBusiness,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (cancelled || !await openEstateBusiness()) return uncertain();
+
+    var screen = await _waitForScreen((items) => _estateBusinessRows(items) != null);
+    while (!cancelled) {
+      final rows = _estateBusinessRows(screen);
+      if (rows == null) return uncertain();
+      final index = rows.indexWhere((row) => row.remaining > 0);
+      if (index == -1) {
+        if (!await tapGameBack() ||
+            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+          return uncertain();
+        }
+        return (
+          outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+          confirmedAttempts: count,
+        );
+      }
+
+      final row = rows[index];
+      final endY = index + 1 < rows.length
+          ? rows[index + 1].label.y
+          : row.label.y + (row.label.y - rows[index - 1].label.y);
+      final buttons = screen.where((item) =>
+          normalize(item.text) == 'kinh doanh' &&
+          item.y > row.label.y &&
+          item.y < endY &&
+          item.x > row.label.right);
+      if (buttons.length != 1) return uncertain();
+      final button = buttons.single;
+      if (!await gameGesture(button.x, button.y)) return uncertain();
+
+      screen = await _waitForScreen((items) {
+        final updated = _estateBusinessRows(items);
+        return updated != null && updated[index].remaining < row.remaining;
+      });
+      final updated = _estateBusinessRows(screen);
+      if (updated == null) return uncertain();
+      count += row.remaining - updated[index].remaining;
+    }
+    return uncertain();
+  }
+
+  List<({int remaining, GameText label})>? _estateBusinessRows(
+    List<GameText> screen,
+  ) {
+    if (!_hasLabels(screen, ['Kinh doanh tư sản'])) return null;
+    final ratio = RegExp(r'^([0-9]+)\s*/\s*([0-9]+)$');
+    final timer = RegExp(r'^[0-9]{2}:[0-9]{2}:[0-9]{2}$');
+    final rows = <({int remaining, GameText label})>[];
+    for (final title in [
+      'kinh doanh thương sản:',
+      'kinh doanh nông sản:',
+      'chiêu mộ binh lính:',
+    ]) {
+      final matches = screen.where((item) => normalize(item.text).startsWith(title));
+      if (matches.length != 1) return null;
+      final label = matches.single;
+      final value = normalize(label.text).substring(title.length).trim();
+      final match = ratio.firstMatch(value);
+      if (match == null && !timer.hasMatch(value)) return null;
+      final remaining = match == null ? 0 : int.parse(match.group(1)!);
+      final capacity = match == null ? 1 : int.parse(match.group(2)!);
+      if (capacity <= 0 || remaining > capacity ||
+          (rows.isNotEmpty && rows.last.label.y >= label.y)) {
+        return null;
+      }
+      rows.add((remaining: remaining, label: label));
+    }
+    return rows;
+  }
+
   Future<TaskExecution> runVisits({
     required Future<bool> Function() tapGameBack,
   }) async {
