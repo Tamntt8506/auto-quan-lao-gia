@@ -74,21 +74,19 @@ class GameEngine {
     return gameGesture(item.x, item.y);
   }
 
-  Future<bool> openAccountMenu({
+  Future<List<GameText>> openAccountMenu({
     required Future<bool> Function() tapRecognizedAvatar,
   }) async {
-    final accountOptions = ['Đăng nhập Facebook', 'Đăng nhập Google'];
-    bool accountPicker(List<GameText> items) => _hasLabels(items, accountOptions);
     var screen = await _waitForScreen((items) =>
-        accountPicker(items) ||
+        _isAccountPicker(items) ||
         _isAccountForm(items) ||
         _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
-    if (screen.isEmpty) return false;
-    if (accountPicker(screen) || _isAccountForm(screen)) {
-      return true;
+    if (screen.isEmpty) return [];
+    if (_isAccountPicker(screen) || _isAccountForm(screen)) {
+      return screen;
     }
 
     if (_accountSwitchOnEntry(screen) == null) {
@@ -96,24 +94,69 @@ class GameEngine {
         if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
           if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
               !await tapRecognizedAvatar()) {
-            return false;
+            return [];
           }
           screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
         }
 
-        if (!await tapRecognizedText(screen, 'Cài đặt')) return false;
+        if (!await tapRecognizedText(screen, 'Cài đặt')) return [];
         screen = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
       }
 
-      if (!await tapRecognizedText(screen, 'Đổi server')) return false;
+      if (!await tapRecognizedText(screen, 'Đổi server')) return [];
       screen = await _waitForScreen((items) => _accountSwitchOnEntry(items) != null);
     }
 
     final accountSwitch = _accountSwitchOnEntry(screen);
+    loginIssue = 'Không bấm được Đổi tài khoản.';
     if (accountSwitch == null ||
-        !await gameGesture(accountSwitch.x, accountSwitch.y)) return false;
-    screen = await _waitForScreen(accountPicker);
-    return screen.isNotEmpty;
+        !await gameGesture(accountSwitch.x, accountSwitch.y)) {
+      return [];
+    }
+    return _waitForAccountScreen(
+      'Sau khi bấm Đổi tài khoản, chờ hộp chọn phương thức hoặc biểu mẫu đăng nhập',
+      (items) => _isAccountPicker(items) || _isAccountForm(items),
+    );
+  }
+
+  bool _hasLoginProvider(List<GameText> screen, String provider) =>
+      screen.any((item) => isLoginProvider(item, provider));
+
+  bool isLoginProvider(GameText item, String provider) {
+    final text = normalize(item.text);
+    final label = 'đăng nhập $provider';
+    return text == label || text.endsWith(' $label');
+  }
+
+  bool _isAccountPicker(List<GameText> screen) =>
+      _hasLoginProvider(screen, 'facebook') && _hasLoginProvider(screen, 'google');
+
+  Future<List<GameText>> _waitForAccountScreen(
+    String step,
+    bool Function(List<GameText>) matches,
+  ) async {
+    final labelsSeen = <String>{};
+    var frames = 0;
+    var failedScans = 0;
+    loginIssue = '$step.';
+    final screen = await _waitForScreen((items) {
+      frames++;
+      if (_hasLoginProvider(items, 'facebook')) labelsSeen.add('Facebook');
+      if (_hasLoginProvider(items, 'google')) labelsSeen.add('Google');
+      for (final label in [
+        'Vào Game', 'Đăng nhập tài khoản game', 'Quên mật khẩu',
+      ]) {
+        if (_hasLabels(items, [label])) labelsSeen.add(label);
+      }
+      if (_accountSwitchOnEntry(items) != null) labelsSeen.add('Đổi tài khoản');
+      return matches(items);
+    }, onScanFailed: () => failedScans++);
+    if (screen.isEmpty && !cancelled) {
+      final seen = labelsSeen.isEmpty ? 'không có nhãn mốc' : labelsSeen.join(', ');
+      loginIssue = '$step. OCR trong $frames khung hình: $seen. '
+          'Lượt quét lỗi: $failedScans.';
+    }
+    return screen;
   }
 
   bool _isAccountForm(List<GameText> screen) =>
@@ -161,24 +204,28 @@ class GameEngine {
   Future<TaskOutcome> loginSavedProfile(
     AccountProfile profile, {
     required Future<bool> Function() tapAvatar,
-    required Future<bool> Function() tapGameLoginButton,
-    required Future<bool> Function() tapSavedAccountsArrow,
+    required Future<bool> Function(List<GameText>) tapGameLoginButton,
+    required Future<bool> Function(List<GameText>) tapSavedAccountsArrow,
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
   }) async {
     loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
-    if (!await openAccountMenu(tapRecognizedAvatar: tapAvatar)) return _uncertainOutcome;
-    loginIssue = 'Không mở được mục Đăng nhập tài khoản game.';
-    if (!_isAccountForm(await scan()) && !await tapGameLoginButton()) {
-      return _uncertainOutcome;
+    var form = await openAccountMenu(tapRecognizedAvatar: tapAvatar);
+    if (form.isEmpty) return _uncertainOutcome;
+    if (!_isAccountForm(form)) {
+      loginIssue = 'Đã nhận ra hộp chọn Facebook và Google. '
+          'Không xác nhận hoặc bấm được nút xanh Đăng nhập tài khoản game.';
+      if (!await tapGameLoginButton(form)) return _uncertainOutcome;
+      form = await _waitForAccountScreen(
+        'Sau khi bấm nút xanh, chờ biểu mẫu Đăng nhập tài khoản game',
+        _isAccountForm,
+      );
+      if (form.isEmpty) return _uncertainOutcome;
     }
 
-    final form = await _waitForLabels([
-      'Đăng nhập tài khoản game',
-      'Quên mật khẩu',
-    ]);
-    loginIssue = 'Không mở được danh sách tài khoản đã lưu trong game.';
-    if (form.isEmpty || !await tapSavedAccountsArrow()) return _uncertainOutcome;
+    loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
+        'Không bấm được mũi tên danh sách tài khoản đã lưu.';
+    if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
     loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';
     if (!await selectSavedAccount(profile)) {
       return _uncertainOutcome;
@@ -1215,10 +1262,8 @@ class GameEngine {
     final recognized = screen.map((item) => normalize(item.text)).toSet();
     return labels.every((label) {
       final target = normalize(label);
-      return (matches == null ? recognized.contains(target) :
-          recognized.any((item) => matches(item, target))) ||
-          (target == 'đăng nhập facebook' && recognized.contains('f $target')) ||
-          (target == 'đăng nhập google' && recognized.contains('g $target'));
+      return matches == null ? recognized.contains(target) :
+          recognized.any((item) => matches(item, target));
     });
   }
 
@@ -1228,8 +1273,9 @@ class GameEngine {
   }) => _waitForScreen((screen) => _hasLabels(screen, labels, matches: matches));
 
   Future<List<GameText>> _waitForScreen(
-    bool Function(List<GameText>) matches,
-  ) async {
+    bool Function(List<GameText>) matches, {
+    void Function()? onScanFailed,
+  }) async {
     final timer = Stopwatch()..start();
     while (!cancelled && timer.elapsed < const Duration(seconds: 12)) {
       try {
@@ -1239,6 +1285,7 @@ class GameEngine {
         }
       } on PlatformException catch (error) {
         if (error.code != 'SCAN_FAILED') rethrow;
+        onScanFailed?.call();
       }
       await Future<void>.delayed(const Duration(milliseconds: 400));
     }

@@ -1,50 +1,83 @@
+import 'package:auto_quan/account_profile.dart';
+import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/game_vision.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('Entry screen opens the account picker when the switch text is missed', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    var opened = false;
-    Map<String, Object> label(String text, int x, int y) => {
-      'text': text,
-      'left': x - 20,
-      'top': y - 10,
-      'right': x + 20,
-      'bottom': y + 10,
-    };
-    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
-      switch (call.method) {
-        case 'scanGame':
-          return opened
-              ? [label('Đăng nhập Facebook', 280, 630),
-                 label('Đăng nhập Google', 280, 710)]
-              : [label('Vào Game', 285, 950),
-                 label('Đổi Server', 420, 874),
-                 label('Liên hệ CSKH', 510, 1098)];
-        case 'gameGesture':
-          expect(call.arguments['x'], 60);
-          expect(call.arguments['y'], 1098);
-          opened = true;
+  for (final opensForm in [false, true]) {
+    test('Entry screen accepts ${opensForm ? 'the form' : 'the picker'} '
+        'and reaches the saved accounts arrow', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var opened = false;
+      var formOpened = opensForm;
+      var arrowReached = false;
+      Map<String, Object> label(String text, int x, int y) => {
+        'text': text,
+        'left': x - 20,
+        'top': y - 10,
+        'right': x + 20,
+        'bottom': y + 10,
+      };
+      messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+        switch (call.method) {
+          case 'scanGame':
+            return opened
+                ? [
+                    if (formOpened) ...[
+                      label('Đăng nhập tài khoản game', 286, 428),
+                      label('Quên mật khẩu', 405, 729),
+                    ] else ...[
+                      label('f Đăng nhập Facebook', 280, 630),
+                      label('G Đăng nhập Google', 280, 710),
+                    ],
+                  ]
+                : [
+                    label('Vào Game', 285, 950),
+                    label('Đổi Server', 420, 874),
+                    label('Liên hệ CSKH', 510, 1098),
+                  ];
+          case 'gameGesture':
+            expect(call.arguments['x'], 60);
+            expect(call.arguments['y'], 1098);
+            opened = true;
+            return true;
+          default:
+            throw StateError(call.method);
+        }
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(GameEngine.channel, null),
+      );
+
+      final outcome = await GameEngine().loginSavedProfile(
+        const AccountProfile(username: 'test-account', server: 1),
+        tapAvatar: () async => fail('Already on the game entry page'),
+        tapGameLoginButton: (labels) async {
+          expect(opensForm, isFalse);
+          expect(labels.first.text, 'f Đăng nhập Facebook');
+          formOpened = true;
           return true;
-        default:
-          throw StateError(call.method);
-      }
+        },
+        tapSavedAccountsArrow: (labels) async {
+          expect(labels.last.text, 'Quên mật khẩu');
+          arrowReached = true;
+          return false;
+        },
+        closePlayerSettings: () async => fail('Login is not complete'),
+        tapGameBack: () async => fail('Login is not complete'),
+      );
+      expect(opened, isTrue);
+      expect(arrowReached, isTrue);
+      expect(outcome, TaskOutcome.uncertain);
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+  }
 
-    expect(await GameEngine().openAccountMenu(
-      tapRecognizedAvatar: () async => fail('Already on the game entry page'),
-    ), isTrue);
-    expect(opened, isTrue);
-  });
-
-  test('Game login requires both OCR labels and the cyan button', () async {
+  test('Game login verifies cyan to the left of the last-used badge', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var taps = 0;
@@ -69,11 +102,19 @@ void main() {
           ];
         case 'captureGame':
           final screen = img.Image(width: 200, height: 180);
-          img.fill(screen, color: cyan
-              ? img.ColorRgb8(82, 164, 199)
-              : img.ColorRgb8(55, 112, 220));
+          img.fill(screen, color: img.ColorRgb8(55, 112, 220));
+          if (cyan) {
+            img.fillRect(screen, x1: 20, y1: 34, x2: 176, y2: 66,
+                color: img.ColorRgb8(82, 164, 199));
+          }
+          if (obscured) {
+            img.fillRect(screen, x1: 110, y1: 34, x2: 185, y2: 66,
+                color: img.ColorRgb8(250, 145, 37));
+          }
           return img.encodePng(screen);
         case 'gameGesture':
+          expect(call.arguments['x'], 64);
+          expect(call.arguments['y'], 50);
           taps++;
           return true;
         default:
@@ -83,15 +124,15 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
 
     final engine = GameEngine();
-    expect(await engine.tapGameLoginChoice(), isFalse);
+    expect(await engine.tapGameLoginChoice(await engine.scan()), isFalse);
     expect(taps, 0);
 
     cyan = true;
-    expect(await engine.tapGameLoginChoice(), isTrue);
+    expect(await engine.tapGameLoginChoice(await engine.scan()), isTrue);
     expect(taps, 1);
 
     obscured = true;
-    expect(await engine.tapGameLoginChoice(), isTrue);
+    expect(await engine.tapGameLoginChoice(await engine.scan()), isTrue);
     expect(taps, 2);
   });
 

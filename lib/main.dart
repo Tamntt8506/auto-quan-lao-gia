@@ -161,7 +161,12 @@ class _HomePageState extends State<HomePage>
         },
       );
     } on Exception {
-      if (mounted) setState(() => _autoMessage = 'Dừng AUTO vì không xác nhận được màn hình.');
+      if (mounted) {
+        setState(() {
+          _autoMessage = gameEngine.loginIssue ??
+              'Dừng AUTO vì không xác nhận được màn hình.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _autoBusy = false);
     }

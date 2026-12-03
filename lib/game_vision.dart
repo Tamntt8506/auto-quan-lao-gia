@@ -16,42 +16,41 @@ extension GameVision on GameEngine {
         .timeout(const Duration(seconds: 15));
   }
 
-  Future<bool> tapGameLoginChoice() async {
-    final labels = await scan();
-    final game = labels.where(
-      (label) => normalize(label.text).startsWith('đăng nhập tài khoản '),
-    );
+  Future<bool> tapGameLoginChoice(List<GameText> labels) async {
     final facebook = labels.where(
-      (label) => normalize(label.text).endsWith('đăng nhập facebook'),
+      (label) => isLoginProvider(label, 'facebook'),
     );
     final google = labels.where(
-      (label) => normalize(label.text).endsWith('đăng nhập google'),
+      (label) => isLoginProvider(label, 'google'),
     );
-    if (game.length > 1 || facebook.length != 1 || google.length != 1) {
+    if (facebook.length != 1 || google.length != 1) {
+      loginIssue = 'Hộp chọn đăng nhập có ${facebook.length} nhãn Facebook '
+          'và ${google.length} nhãn Google.';
       return false;
     }
     final facebookButton = facebook.single;
     final googleButton = google.single;
     final spacing = googleButton.y - facebookButton.y;
-    if (spacing <= 0) return false;
-    final candidate = game.singleOrNull;
-    final centerX = candidate?.x ?? facebookButton.x;
-    final centerY = candidate?.y ?? facebookButton.y - spacing;
-    final height = candidate?.height ?? facebookButton.height;
-    if (centerY >= facebookButton.y) {
+    if (spacing <= 0) {
+      loginIssue = 'Thứ tự hai nút Facebook và Google không khớp.';
       return false;
     }
+    final centerX = facebookButton.x;
+    final centerY = facebookButton.y - spacing;
 
+    loginIssue = 'Không chụp được hộp chọn để kiểm tra nút xanh.';
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
-    if (screen == null || cancelled || height <= 0) return false;
+    if (screen == null || cancelled) return false;
 
-    // Sample the button fill just above and below its OCR label.
+    // The "Lần trước" badge can obscure the account label on the right.
+    // Verify the left side of the cyan button using the two intact rows.
+    loginIssue = 'Vùng kiểm tra nút xanh nằm ngoài ảnh chụp.';
     var cyan = 0;
-    for (final dy in [-0.8, 0.8]) {
-      for (final dx in [-2.0, -1.0, 0.0, 1.0, 2.0]) {
-        final x = (centerX + dx * height).round();
-        final y = (centerY + dy * height).round();
+    for (final dy in [-0.23, 0.23]) {
+      for (final dx in [-1.8, -1.5, -1.2, -0.9, -0.6]) {
+        final x = (centerX + dx * spacing).round();
+        final y = (centerY + dy * spacing).round();
         if (x < 0 || y < 0 || x >= screen.width || y >= screen.height) {
           return false;
         }
@@ -68,7 +67,12 @@ extension GameVision on GameEngine {
       }
     }
 
-    return cyan >= 7 && await gameGesture(centerX, centerY);
+    if (cyan < 7) {
+      loginIssue = 'Nút đăng nhập game chỉ khớp màu xanh ở $cyan/10 điểm.';
+      return false;
+    }
+    loginIssue = 'Đã nhận diện nút xanh. Android chưa xác nhận thao tác chạm.';
+    return gameGesture(centerX - 0.9 * spacing, centerY);
   }
 
   Future<TaskOutcome> loginRecognizedProfile(AccountProfile profile) {
@@ -90,8 +94,7 @@ extension GameVision on GameEngine {
     );
   }
 
-  Future<bool> tapSavedAccountsArrow() async {
-    final labels = await scan();
+  Future<bool> tapSavedAccountsArrow(List<GameText> labels) async {
     final title = labels.where(
       (item) => normalize(item.text) == 'đăng nhập tài khoản game',
     ).singleOrNull;
