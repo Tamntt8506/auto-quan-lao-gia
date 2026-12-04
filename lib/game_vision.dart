@@ -60,13 +60,7 @@ extension GameVision on GameEngine {
           return false;
         }
         final pixel = screen.getPixel(x, y);
-        if (pixel.r >= 45 &&
-            pixel.r <= 125 &&
-            pixel.g >= 130 &&
-            pixel.g <= 195 &&
-            pixel.b >= 160 &&
-            pixel.b - pixel.g >= 12 &&
-            pixel.b - pixel.g <= 65) {
+        if (_isCyanLoginButton(pixel)) {
           cyan++;
         }
         if (facebookButton == null) {
@@ -99,6 +93,11 @@ extension GameVision on GameEngine {
     return gameGesture(centerX - 0.9 * spacing, centerY);
   }
 
+  bool _isCyanLoginButton(img.Pixel pixel) =>
+      pixel.r >= 45 && pixel.r <= 125 &&
+      pixel.g >= 130 && pixel.g <= 195 && pixel.b >= 160 &&
+      pixel.b - pixel.g >= 12 && pixel.b - pixel.g <= 65;
+
   Future<TaskOutcome> loginRecognizedProfile(AccountProfile profile) {
     return loginSavedProfile(
       profile,
@@ -125,17 +124,34 @@ extension GameVision on GameEngine {
     final recovery = labels.where(
       (item) => normalize(item.text) == 'quên mật khẩu',
     ).singleOrNull;
-    if (recovery == null) return false;
-    if (title != null &&
+    if (title != null && recovery != null &&
         (recovery.x <= title.x || recovery.y <= title.y)) {
       return false;
     }
-    if (await tapImage(
-        'assets/game_vision/saved_accounts_arrow.png',
-        referenceScreenWidth: 720,
-        searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
-        minimumSeparation: 0.015,
-    )) return true;
+    final template = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
+    final bytes = await capture();
+    if (bytes == null || cancelled) return false;
+
+    final arrow = GameImageMatcher.find(
+      bytes,
+      template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
+      referenceScreenWidth: 720,
+      searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
+      minimumSeparation: 0.015,
+    );
+    if (recovery == null) {
+      // Confirm the form layout on the same frame as the arrow, even if OCR
+      // missed both labels. The cyan submit button is well below the arrow.
+      final screen = img.decodeImage(bytes);
+      if (arrow == null || screen == null) return false;
+      final y = (arrow.y + screen.width * 0.47).round();
+      if (y >= screen.height) return false;
+      final cyan = [0.28, 0.36, 0.65, 0.73].every((fraction) =>
+          _isCyanLoginButton(screen.getPixel((screen.width * fraction).round(), y)));
+      if (!cyan) return false;
+      return gameGesture(arrow.x, arrow.y);
+    }
+    if (arrow != null) return gameGesture(arrow.x, arrow.y);
 
     if (title == null) {
       loginIssue = 'OCR đã thấy Quên mật khẩu. '

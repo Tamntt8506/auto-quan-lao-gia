@@ -235,12 +235,13 @@ class GameEngine {
         'Sau khi bấm nút xanh, chờ biểu mẫu Đăng nhập tài khoản game',
         (items) => _isAccountForm(items) || _isSavedAccountList(items),
       );
-      if (form.isEmpty) return _uncertainOutcome;
     }
 
     if (!_isSavedAccountList(form)) {
-      loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
-          'Không bấm được mũi tên danh sách tài khoản đã lưu.';
+      if (form.isNotEmpty) {
+        loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
+            'Không bấm được mũi tên danh sách tài khoản đã lưu.';
+      }
       if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
     }
     loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';

@@ -174,7 +174,7 @@ void main() {
     expect(taps, 1);
   });
 
-  test('Missing title requires a visual match of the saved accounts arrow', () async {
+  test('Missing form labels require visual matches of the arrow and submit button', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final data = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
@@ -208,6 +208,11 @@ void main() {
     img.compositeImage(screen, arrow, dstX: 550, dstY: 690);
     expect(await engine.tapSavedAccountsArrow([recovery]), isTrue);
     expect(taps, 1);
+    expect(await engine.tapSavedAccountsArrow([]), isFalse);
+    img.fillRect(screen, x1: 100, y1: 1000, x2: 610, y2: 1080,
+        color: img.ColorRgb8(82, 164, 199));
+    expect(await engine.tapSavedAccountsArrow([]), isTrue);
+    expect(taps, 2);
   });
 
   test('Starts from an open account list without pressing the arrow again', () async {
