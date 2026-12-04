@@ -129,7 +129,7 @@ class GameEngine {
   }
 
   bool _isAccountPicker(List<GameText> screen) =>
-      _hasLoginProvider(screen, 'facebook') && _hasLoginProvider(screen, 'google');
+      _hasLoginProvider(screen, 'google');
 
   Future<List<GameText>> _waitForAccountScreen(
     String step,
@@ -213,7 +213,7 @@ class GameEngine {
     var form = await openAccountMenu(tapRecognizedAvatar: tapAvatar);
     if (form.isEmpty) return _uncertainOutcome;
     if (!_isAccountForm(form)) {
-      loginIssue = 'Đã nhận ra hộp chọn Facebook và Google. '
+      loginIssue = 'Đã nhận ra hàng Google trong hộp chọn. '
           'Không xác nhận hoặc bấm được nút xanh Đăng nhập tài khoản game.';
       if (!await tapGameLoginButton(form)) return _uncertainOutcome;
       form = await _waitForAccountScreen(

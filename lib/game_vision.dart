@@ -23,30 +23,35 @@ extension GameVision on GameEngine {
     final google = labels.where(
       (label) => isLoginProvider(label, 'google'),
     );
-    if (facebook.length != 1 || google.length != 1) {
+    if (facebook.length > 1 || google.length != 1) {
       loginIssue = 'Hộp chọn đăng nhập có ${facebook.length} nhãn Facebook '
           'và ${google.length} nhãn Google.';
       return false;
     }
-    final facebookButton = facebook.single;
     final googleButton = google.single;
-    final spacing = googleButton.y - facebookButton.y;
-    if (spacing <= 0) {
-      loginIssue = 'Thứ tự hai nút Facebook và Google không khớp.';
-      return false;
-    }
-    final centerX = facebookButton.x;
-    final centerY = facebookButton.y - spacing;
-
+    final facebookButton = facebook.singleOrNull;
     loginIssue = 'Không chụp được hộp chọn để kiểm tra nút xanh.';
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
     if (screen == null || cancelled) return false;
 
+    // On the picker, adjacent buttons are spaced about 14% of the screen width.
+    final spacing = facebookButton == null
+        ? screen.width * 0.14
+        : googleButton.y - facebookButton.y;
+    if (spacing <= 0) {
+      loginIssue = 'Thứ tự hai nút Facebook và Google không khớp.';
+      return false;
+    }
+    final centerX = facebookButton?.x ?? googleButton.x;
+    final centerY = googleButton.y - 2 * spacing;
+
     // The "Lần trước" badge can obscure the account label on the right.
-    // Verify the left side of the cyan button using the two intact rows.
+    // Verify the left side of the cyan button away from the badge.
     loginIssue = 'Vùng kiểm tra nút xanh nằm ngoài ảnh chụp.';
     var cyan = 0;
+    var blue = 0;
+    var white = 0;
     for (final dy in [-0.23, 0.23]) {
       for (final dx in [-1.8, -1.5, -1.2, -0.9, -0.6]) {
         final x = (centerX + dx * spacing).round();
@@ -64,9 +69,28 @@ extension GameVision on GameEngine {
             pixel.b - pixel.g <= 65) {
           cyan++;
         }
+        if (facebookButton == null) {
+          final blueY = (y + spacing).round();
+          final whiteY = (y + 2 * spacing).round();
+          if (whiteY >= screen.height) return false;
+          final middle = screen.getPixel(x, blueY);
+          if (middle.r <= 105 && middle.g >= 75 && middle.g <= 155 &&
+              middle.b >= 175 && middle.b - middle.g >= 45) {
+            blue++;
+          }
+          final bottom = screen.getPixel(x, whiteY);
+          if (bottom.r >= 230 && bottom.g >= 230 && bottom.b >= 230) {
+            white++;
+          }
+        }
       }
     }
 
+    if (facebookButton == null && (blue < 7 || white < 7)) {
+      loginIssue = 'Chỉ đọc được Google. Màu hàng Facebook khớp $blue/10 '
+          'và hàng Google khớp $white/10 điểm.';
+      return false;
+    }
     if (cyan < 7) {
       loginIssue = 'Nút đăng nhập game chỉ khớp màu xanh ở $cyan/10 điểm.';
       return false;

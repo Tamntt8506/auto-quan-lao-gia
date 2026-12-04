@@ -599,7 +599,11 @@ class _HomePageState extends State<HomePage>
                   ),
                   if (_autoBusy)
                     OutlinedButton(onPressed: stopAuto, child: const Text('Dừng AUTO')),
-                  if (_autoMessage != null) Text(_autoMessage!),
+                  if (_autoMessage != null)
+                    Text(
+                      _autoMessage!,
+                      style: const TextStyle(color: Color(0xFF35270E)),
+                    ),
                   if (scheduler.activeTask != null) Text(scheduler.activeTask!),
                 ],
               ),

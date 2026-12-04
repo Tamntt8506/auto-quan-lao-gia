@@ -32,7 +32,6 @@ void main() {
                       label('Đăng nhập tài khoản game', 286, 428),
                       label('Quên mật khẩu', 405, 729),
                     ] else ...[
-                      label('f Đăng nhập Facebook', 280, 630),
                       label('G Đăng nhập Google', 280, 710),
                     ],
                   ]
@@ -59,7 +58,7 @@ void main() {
         tapAvatar: () async => fail('Already on the game entry page'),
         tapGameLoginButton: (labels) async {
           expect(opensForm, isFalse);
-          expect(labels.first.text, 'f Đăng nhập Facebook');
+          expect(labels.single.text, 'G Đăng nhập Google');
           formOpened = true;
           return true;
         },
@@ -134,6 +133,43 @@ void main() {
     obscured = true;
     expect(await engine.tapGameLoginChoice(await engine.scan()), isTrue);
     expect(taps, 2);
+  });
+
+  test('Google alone can locate the login button when all three rows match', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final screen = img.Image(width: 572, height: 900);
+    final google = GameText.fromMap({
+      'text': 'Đăng nhập Google',
+      'left': 212, 'right': 409, 'top': 700, 'bottom': 724,
+    });
+    img.fillRect(screen, x1: 86, y1: 521, x2: 476, y2: 584,
+        color: img.ColorRgb8(82, 164, 199));
+    img.fillRect(screen, x1: 86, y1: 680, x2: 476, y2: 744,
+        color: img.ColorRgb8(255, 255, 255));
+    var taps = 0;
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'captureGame':
+          return img.encodePng(screen);
+        case 'gameGesture':
+          expect(call.arguments['x'], closeTo(238, 1));
+          expect(call.arguments['y'], closeTo(552, 1));
+          taps++;
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    expect(await engine.tapGameLoginChoice([google]), isFalse);
+    expect(taps, 0);
+    img.fillRect(screen, x1: 86, y1: 600, x2: 476, y2: 664,
+        color: img.ColorRgb8(55, 112, 220));
+    expect(await engine.tapGameLoginChoice([google]), isTrue);
+    expect(taps, 1);
   });
 
   test('Account form submits the foreground button over matching background text', () async {
