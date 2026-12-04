@@ -1202,21 +1202,52 @@ class GameEngine {
       return false;
     }
 
-    Iterable<GameText> accountRows(List<GameText> screen) => screen.where(
-      (item) =>
-          item.text.trim() == username &&
-          screen.any((label) =>
-              normalize(label.text).startsWith('thời gian đăng nhập') &&
-              label.y > item.y &&
-              label.y - item.y <= 3 * item.height &&
-              label.x > item.x - item.height),
-    );
-    final screen = await _waitForScreen((items) =>
-        accountRows(items).length == 1);
-    final rows = accountRows(screen);
-    if (cancelled || rows.length != 1) return false;
-    final row = rows.single;
-    return gameGesture(row.x, row.y);
+    List<GameText> rowTimes(List<GameText> items) => items
+        .where((item) => normalize(item.text).startsWith('thời gian đăng nhập'))
+        .toList()
+      ..sort((a, b) => a.y.compareTo(b.y));
+
+    const maxScrolls = 8;
+    for (var scrolls = 0; scrolls <= maxScrolls && !cancelled; scrolls++) {
+      final screen = await _waitForScreen((items) => rowTimes(items).isNotEmpty);
+      final times = rowTimes(screen);
+      if (times.isEmpty) {
+        loginIssue = 'Không nhận diện được các hàng tài khoản đã lưu trong game.';
+        return false;
+      }
+      final rows = screen.where(
+        (item) => item.text.trim() == username &&
+            times.any((time) {
+              final gap = time.y - item.y;
+              final left = 2 * item.x - item.right;
+              final timeLeft = 2 * time.x - time.right;
+              return gap > 0 && gap <= 3 * item.height &&
+                  (timeLeft - left).abs() <= item.height;
+            }),
+      ).toList();
+      if (rows.length == 1) {
+        loginIssue = 'Đã thấy đúng tài khoản nhưng chưa xác nhận được thao tác chạm.';
+        return gameGesture(rows.single.x, rows.single.y);
+      }
+      if (rows.length > 1) {
+        loginIssue = 'Có nhiều hàng tài khoản khớp. AUTO đã dừng ở danh sách.';
+        return false;
+      }
+      if (scrolls == maxScrolls || times.length < 2) {
+        loginIssue = 'Chưa thấy hồ sơ đã chọn trong danh sách game sau khi '
+            'cuộn $scrolls lần.';
+        return false;
+      }
+
+      // Swipe over the login-time text, away from the delete icons on the right.
+      final x = times.first.x;
+      if (!await gameGesture(x, times.last.y, endX: x, endY: times.first.y)) {
+        loginIssue = 'Không cuộn được danh sách tài khoản trong game.';
+        return false;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    }
+    return false;
   }
 
   Future<bool> selectServerAndEnter(AccountProfile profile) async {

@@ -210,6 +210,49 @@ void main() {
     expect(taps, 1);
   });
 
+  test('Scrolls the saved list before selecting the exact account row', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var scrolled = false;
+    var selected = false;
+    Map<String, Object> label(String text, int x, int y, int width) => {
+      'text': text, 'left': x, 'right': x + width,
+      'top': y - 10, 'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'scanGame':
+          return [
+            label('target1', 175, 568, 90),
+            label('another', 108, 634, 90),
+            label('Thời gian đăng nhập Vừa xong', 108, 669, 280),
+            label(scrolled ? 'target1' : 'target10', 108, 725, 90),
+            label('Thời gian đăng nhập 30 phút trước', 108, 760, 310),
+          ];
+        case 'gameGesture':
+          if (!scrolled) {
+            expect(call.arguments['x'], 248);
+            expect(call.arguments['y'], 760);
+            expect(call.arguments['endY'], 669);
+            scrolled = true;
+          } else {
+            expect(call.arguments['x'], 153);
+            expect(call.arguments['y'], 725);
+            expect(call.arguments['endY'], isNull);
+            selected = true;
+          }
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().selectSavedAccount(
+      const AccountProfile(username: 'target1', server: 1),
+    ), isTrue);
+    expect(scrolled && selected, isTrue);
+  });
+
   test('Account form submits the foreground button over matching background text', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
