@@ -125,8 +125,9 @@ extension GameVision on GameEngine {
     final recovery = labels.where(
       (item) => normalize(item.text) == 'quên mật khẩu',
     ).singleOrNull;
-    if (title == null || recovery == null ||
-        recovery.x <= title.x || recovery.y <= title.y) {
+    if (recovery == null) return false;
+    if (title != null &&
+        (recovery.x <= title.x || recovery.y <= title.y)) {
       return false;
     }
     if (await tapImage(
@@ -136,6 +137,11 @@ extension GameVision on GameEngine {
         minimumSeparation: 0.015,
     )) return true;
 
+    if (title == null) {
+      loginIssue = 'OCR đã thấy Quên mật khẩu. '
+          'Chưa xác nhận được mũi tên trong ô tài khoản.';
+      return false;
+    }
     // The username field lies between the title and recovery link.
     final x = title.x + 1.32 * (recovery.x - title.x);
     final y = title.y + 0.46 * (recovery.y - title.y);

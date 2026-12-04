@@ -2,6 +2,7 @@ import 'package:auto_quan/account_profile.dart';
 import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/game_vision.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
@@ -29,7 +30,8 @@ void main() {
             return opened
                 ? [
                     if (formOpened) ...[
-                      label('Đăng nhập tài khoản game', 286, 428),
+                      if (opensForm)
+                        label('Đăng nhập tài khoản game', 286, 428),
                       label('Quên mật khẩu', 405, 729),
                     ] else ...[
                       label('G Đăng nhập Google', 280, 710),
@@ -172,6 +174,42 @@ void main() {
     expect(taps, 1);
   });
 
+  test('Missing title requires a visual match of the saved accounts arrow', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final data = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
+    final arrow = img.decodePng(data.buffer.asUint8List(
+      data.offsetInBytes, data.lengthInBytes,
+    ))!;
+    final screen = img.Image(width: 720, height: 1600);
+    final recovery = GameText.fromMap({
+      'text': 'Quên mật khẩu',
+      'left': 390, 'right': 610, 'top': 890, 'bottom': 925,
+    });
+    var taps = 0;
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'captureGame':
+          return img.encodePng(screen);
+        case 'gameGesture':
+          expect(call.arguments['x'], 550 + arrow.width / 2);
+          expect(call.arguments['y'], 690 + arrow.height / 2);
+          taps++;
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    expect(await engine.tapSavedAccountsArrow([recovery]), isFalse);
+    expect(taps, 0);
+    img.compositeImage(screen, arrow, dstX: 550, dstY: 690);
+    expect(await engine.tapSavedAccountsArrow([recovery]), isTrue);
+    expect(taps, 1);
+  });
+
   test('Account form submits the foreground button over matching background text', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -191,7 +229,6 @@ void main() {
     });
 
     expect(await GameEngine().tapAccountFormSubmit([
-      label('Đăng nhập tài khoản game', 286, 428),
       label('Quên mật khẩu', 405, 729),
       label('Đăng nhập', 286, 950),
       label('Đăng nhập', 286, 834),

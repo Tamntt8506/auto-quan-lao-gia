@@ -159,8 +159,10 @@ class GameEngine {
     return screen;
   }
 
+  // The recovery link identifies a candidate form. The next step checks
+  // the dropdown arrow or the foreground submit button before tapping.
   bool _isAccountForm(List<GameText> screen) =>
-      _hasLabels(screen, ['Đăng nhập tài khoản game', 'Quên mật khẩu']);
+      _hasLabels(screen, ['Quên mật khẩu']);
 
   ({double x, double y})? _accountSwitchOnEntry(List<GameText> screen) {
     final pattern = RegExp(r'^đổi\s*tài\s*khoản[\s:›»>]*$');
@@ -232,14 +234,14 @@ class GameEngine {
     }
 
     final selected = await _waitForScreen((items) =>
-        _hasLabels(items, ['Đăng nhập tài khoản game', 'Quên mật khẩu']) &&
+        _isAccountForm(items) &&
         items.any((item) => item.text.trim() == profile.username.trim()) &&
         items.every((item) =>
             !normalize(item.text).startsWith('thời gian đăng nhập')));
     final usernames = selected.where(
       (item) => item.text.trim() == profile.username.trim(),
     );
-    loginIssue = 'Không xác minh được tài khoản đã chọn.';
+    loginIssue = 'Không xác minh được tài khoản đã chọn hoặc nút Đăng nhập trong biểu mẫu.';
     if (usernames.length != 1 ||
         selected.any((item) =>
             normalize(item.text).startsWith('thời gian đăng nhập')) ||
@@ -1210,7 +1212,6 @@ class GameEngine {
               label.x > item.x - item.height),
     );
     final screen = await _waitForScreen((items) =>
-        _hasLabels(items, ['Đăng nhập tài khoản game']) &&
         accountRows(items).length == 1);
     final rows = accountRows(screen);
     if (cancelled || rows.length != 1) return false;
