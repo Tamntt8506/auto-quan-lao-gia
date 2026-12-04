@@ -210,6 +210,44 @@ void main() {
     expect(taps, 1);
   });
 
+  test('Starts from an open account list without pressing the arrow again', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var selectedRow = false;
+    Map<String, Object> label(String text, int y) => {
+      'text': text, 'left': 108, 'right': 200,
+      'top': y - 10, 'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'scanGame':
+          return [
+            label('target1', 635),
+            label('Thời gian đăng nhập Vừa xong', 670),
+            label('Thời gian đăng nhập 30 phút trước', 760),
+          ];
+        case 'gameGesture':
+          expect(call.arguments['x'], 154);
+          expect(call.arguments['y'], 635);
+          selectedRow = true;
+          return false;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    await GameEngine().loginSavedProfile(
+      const AccountProfile(username: 'target1', server: 1),
+      tapAvatar: () async => fail('Already on the saved account list'),
+      tapGameLoginButton: (_) async => fail('Already on the saved account list'),
+      tapSavedAccountsArrow: (_) async => fail('The list is already open'),
+      closePlayerSettings: () async => fail('Login is not complete'),
+      tapGameBack: () async => fail('Login is not complete'),
+    );
+    expect(selectedRow, isTrue);
+  });
+
   test('Scrolls the saved list before selecting the exact account row', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

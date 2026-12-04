@@ -80,12 +80,14 @@ class GameEngine {
     var screen = await _waitForScreen((items) =>
         _isAccountPicker(items) ||
         _isAccountForm(items) ||
+        _isSavedAccountList(items) ||
         _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
     if (screen.isEmpty) return [];
-    if (_isAccountPicker(screen) || _isAccountForm(screen)) {
+    if (_isAccountPicker(screen) || _isAccountForm(screen) ||
+        _isSavedAccountList(screen)) {
       return screen;
     }
 
@@ -115,7 +117,8 @@ class GameEngine {
     }
     return _waitForAccountScreen(
       'Sau khi bấm Đổi tài khoản, chờ hộp chọn phương thức hoặc biểu mẫu đăng nhập',
-      (items) => _isAccountPicker(items) || _isAccountForm(items),
+      (items) => _isAccountPicker(items) || _isAccountForm(items) ||
+          _isSavedAccountList(items),
     );
   }
 
@@ -148,6 +151,7 @@ class GameEngine {
       ]) {
         if (_hasLabels(items, [label])) labelsSeen.add(label);
       }
+      if (items.any(_isAccountRowTime)) labelsSeen.add('Thời gian đăng nhập');
       if (_accountSwitchOnEntry(items) != null) labelsSeen.add('Đổi tài khoản');
       return matches(items);
     }, onScanFailed: () => failedScans++);
@@ -163,6 +167,15 @@ class GameEngine {
   // the dropdown arrow or the foreground submit button before tapping.
   bool _isAccountForm(List<GameText> screen) =>
       _hasLabels(screen, ['Quên mật khẩu']);
+
+  bool _isAccountRowTime(GameText item) =>
+      normalize(item.text).startsWith('thời gian đăng nhập');
+
+  bool _isSavedAccountList(List<GameText> screen) {
+    final times = screen.where(_isAccountRowTime);
+    return times.length >= 2 ||
+        (times.isNotEmpty && _hasLabels(screen, ['Đăng nhập tài khoản game']));
+  }
 
   ({double x, double y})? _accountSwitchOnEntry(List<GameText> screen) {
     final pattern = RegExp(r'^đổi\s*tài\s*khoản[\s:›»>]*$');
@@ -214,20 +227,22 @@ class GameEngine {
     loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
     var form = await openAccountMenu(tapRecognizedAvatar: tapAvatar);
     if (form.isEmpty) return _uncertainOutcome;
-    if (!_isAccountForm(form)) {
+    if (!_isAccountForm(form) && !_isSavedAccountList(form)) {
       loginIssue = 'Đã nhận ra hàng Google trong hộp chọn. '
           'Không xác nhận hoặc bấm được nút xanh Đăng nhập tài khoản game.';
       if (!await tapGameLoginButton(form)) return _uncertainOutcome;
       form = await _waitForAccountScreen(
         'Sau khi bấm nút xanh, chờ biểu mẫu Đăng nhập tài khoản game',
-        _isAccountForm,
+        (items) => _isAccountForm(items) || _isSavedAccountList(items),
       );
       if (form.isEmpty) return _uncertainOutcome;
     }
 
-    loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
-        'Không bấm được mũi tên danh sách tài khoản đã lưu.';
-    if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
+    if (!_isSavedAccountList(form)) {
+      loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
+          'Không bấm được mũi tên danh sách tài khoản đã lưu.';
+      if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
+    }
     loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';
     if (!await selectSavedAccount(profile)) {
       return _uncertainOutcome;
@@ -1203,7 +1218,7 @@ class GameEngine {
     }
 
     List<GameText> rowTimes(List<GameText> items) => items
-        .where((item) => normalize(item.text).startsWith('thời gian đăng nhập'))
+        .where(_isAccountRowTime)
         .toList()
       ..sort((a, b) => a.y.compareTo(b.y));
 
