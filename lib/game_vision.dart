@@ -129,6 +129,10 @@ extension GameVision on GameEngine {
       return false;
     }
     final template = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
+    final previousIssue = loginIssue;
+    if (recovery == null) {
+      loginIssue = '${previousIssue ?? ''} Không lấy được ảnh để kiểm tra mũi tên.';
+    }
     final bytes = await capture();
     if (bytes == null || cancelled) return false;
 
@@ -143,12 +147,17 @@ extension GameVision on GameEngine {
       // Confirm the form layout on the same frame as the arrow, even if OCR
       // missed both labels. The cyan submit button is well below the arrow.
       final screen = img.decodeImage(bytes);
+      loginIssue = '${previousIssue ?? ''} Ảnh chụp không khớp mẫu mũi tên.';
       if (arrow == null || screen == null) return false;
+      loginIssue = '${previousIssue ?? ''} Đã thấy mũi tên, '
+          'chưa xác nhận được nút Đăng nhập màu xanh.';
       final y = (arrow.y + screen.width * 0.47).round();
       if (y >= screen.height) return false;
       final cyan = [0.28, 0.36, 0.65, 0.73].every((fraction) =>
           _isCyanLoginButton(screen.getPixel((screen.width * fraction).round(), y)));
       if (!cyan) return false;
+      loginIssue = '${previousIssue ?? ''} Đã xác nhận mũi tên và nút xanh, '
+          'Android chưa xác nhận thao tác chạm.';
       return gameGesture(arrow.x, arrow.y);
     }
     if (arrow != null) return gameGesture(arrow.x, arrow.y);

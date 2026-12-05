@@ -141,7 +141,7 @@ class GameEngine {
     final labelsSeen = <String>{};
     var frames = 0;
     var failedScans = 0;
-    final failureCodes = <String>{};
+    final failureCounts = <String, int>{};
     loginIssue = '$step.';
     final screen = await _waitForScreen((items) {
       frames++;
@@ -161,14 +161,18 @@ class GameEngine {
       if (detail is String &&
           RegExp(r'^(?:CAPTURE_UNSUPPORTED|CAPTURE_BITMAP_FAILED|TEXT_RECOGNITION_FAILED|GAME_NOT_FOREGROUND_(?:BEFORE_CAPTURE|AFTER_CAPTURE|AFTER_OCR)|ANDROID_SCREENSHOT_ERROR_\d+)$')
               .hasMatch(detail)) {
-        failureCodes.add(detail);
+        failureCounts.update(detail, (count) => count + 1, ifAbsent: () => 1);
+      } else {
+        failureCounts.update('không có mã', (count) => count + 1,
+            ifAbsent: () => 1);
       }
     });
     if (screen.isEmpty && !cancelled) {
       final seen = labelsSeen.isEmpty ? 'không có nhãn mốc' : labelsSeen.join(', ');
+      final counts = failureCounts.entries.map((entry) =>
+          '${entry.key} × ${entry.value}').join(', ');
       loginIssue = '$step. OCR trong $frames khung hình: $seen. '
-          'Lượt quét lỗi: $failedScans.'
-          '${failureCodes.isEmpty ? '' : ' ${failureCodes.join(', ')}.'}';
+          'Lượt quét lỗi: $failedScans${counts.isEmpty ? '' : ' ($counts)' }.';
     }
     return screen;
   }
