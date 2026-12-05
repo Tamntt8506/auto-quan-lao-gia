@@ -38,16 +38,19 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     fun captureGameScreen(
-        callback: (android.graphics.Bitmap?) -> Unit
+        callback: (android.graphics.Bitmap?, String?) -> Unit
     ) = captureGameScreen(retryOnInterval = true, callback = callback)
 
     private fun captureGameScreen(
         retryOnInterval: Boolean,
-        callback: (android.graphics.Bitmap?) -> Unit
+        callback: (android.graphics.Bitmap?, String?) -> Unit
     ) {
-        if (android.os.Build.VERSION.SDK_INT < 30 ||
-            foregroundPackage != "com.szckhd.jwgly.azvn") {
-            callback(null)
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            callback(null, "CAPTURE_UNSUPPORTED")
+            return
+        }
+        if (foregroundPackage != "com.szckhd.jwgly.azvn") {
+            callback(null, "GAME_NOT_FOREGROUND_BEFORE_CAPTURE")
             return
         }
 
@@ -57,8 +60,9 @@ class AutoAccessibilityService : AccessibilityService() {
             object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
                     val buffer = result.hardwareBuffer
+                    val gameIsForeground = foregroundPackage == "com.szckhd.jwgly.azvn"
                     val bitmap = try {
-                        if (foregroundPackage == "com.szckhd.jwgly.azvn") {
+                        if (gameIsForeground) {
                             android.graphics.Bitmap.wrapHardwareBuffer(
                                 buffer, result.colorSpace
                             )?.copy(
@@ -68,10 +72,17 @@ class AutoAccessibilityService : AccessibilityService() {
                         } else {
                             null
                         }
+                    } catch (_: RuntimeException) {
+                        null
                     } finally {
                         buffer.close()
                     }
-                    callback(bitmap)
+                    val failure = when {
+                        !gameIsForeground -> "GAME_NOT_FOREGROUND_AFTER_CAPTURE"
+                        bitmap == null -> "CAPTURE_BITMAP_FAILED"
+                        else -> null
+                    }
+                    callback(bitmap, failure)
                 }
 
                 override fun onFailure(errorCode: Int) {
@@ -80,18 +91,18 @@ class AutoAccessibilityService : AccessibilityService() {
                             captureGameScreen(retryOnInterval = false, callback = callback)
                         }, 400)
                     } else {
-                        callback(null)
+                        callback(null, "ANDROID_SCREENSHOT_ERROR_$errorCode")
                     }
                 }
             }
         )
     }
     fun recognizeGameScreen(
-        callback: (List<GameTextRecognizer.DetectedText>?) -> Unit
+        callback: (List<GameTextRecognizer.DetectedText>?, String?) -> Unit
     ) {
-        captureGameScreen { bitmap ->
+        captureGameScreen { bitmap, failure ->
             if (bitmap == null) {
-                callback(null)
+                callback(null, failure)
             } else {
                 val ocr = GameTextRecognizer()
 
@@ -102,15 +113,15 @@ class AutoAccessibilityService : AccessibilityService() {
                         bitmap.recycle()
 
                         if (foregroundPackage == "com.szckhd.jwgly.azvn") {
-                            callback(detected)
+                            callback(detected, null)
                         } else {
-                            callback(null)
+                            callback(null, "GAME_NOT_FOREGROUND_AFTER_OCR")
                         }
                     },
                     onError = {
                         ocr.close()
                         bitmap.recycle()
-                        callback(null)
+                        callback(null, "TEXT_RECOGNITION_FAILED")
                     }
                 )
             }

@@ -89,17 +89,26 @@ class MainActivity : FlutterActivity() {
                         android.os.Handler(
                             android.os.Looper.getMainLooper()
                         ).postDelayed({
-                            service.recognizeGameScreen { detected ->
+                            service.recognizeGameScreen { detected, failure ->
                                 if (detected == null) {
                                     result.error(
                                         "OCR_FAILED",
-                                        "Screen capture or recognition failed",
+                                        failure,
                                         null
                                     )
                                 } else {
-                                    result.success(
-                                        detected.map { item -> item.text }
+                                    val words = detected.map {
+                                        it.text.trim().lowercase(java.util.Locale.ROOT)
+                                    }
+                                    val labels = listOf(
+                                        "Đăng nhập tài khoản game", "Quên mật khẩu",
+                                        "Đăng nhập Facebook", "Đăng nhập Google",
+                                        "Đăng ký", "Đăng nhập"
                                     )
+                                    result.success(labels.filter { label ->
+                                        val target = label.lowercase(java.util.Locale.ROOT)
+                                        words.any { it == target || it.endsWith(" $target") }
+                                    })
                                 }
                             }
                         }, 20000)
@@ -123,9 +132,9 @@ class MainActivity : FlutterActivity() {
                     if (service == null) {
                         result.error("NOT_READY", "Service unavailable", null)
                     } else {
-                        service.recognizeGameScreen { detected ->
+                        service.recognizeGameScreen { detected, failure ->
                             if (detected == null) {
-                                result.error("SCAN_FAILED", "Cannot scan game", null)
+                                result.error("SCAN_FAILED", "Cannot scan game", failure)
                             } else {
                                 result.success(detected.mapNotNull { item ->
                                     item.bounds?.let { bounds ->
@@ -148,9 +157,9 @@ class MainActivity : FlutterActivity() {
                     if (service == null) {
                         result.error("NOT_READY", "Service unavailable", null)
                     } else {
-                        service.captureGameScreen { bitmap ->
+                        service.captureGameScreen { bitmap, failure ->
                             if (bitmap == null) {
-                                result.error("CAPTURE_FAILED", "Cannot capture game", null)
+                                result.error("CAPTURE_FAILED", "Cannot capture game", failure)
                             } else {
                                 try {
                                     val output = java.io.ByteArrayOutputStream()

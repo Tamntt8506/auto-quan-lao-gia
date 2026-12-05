@@ -141,6 +141,7 @@ class GameEngine {
     final labelsSeen = <String>{};
     var frames = 0;
     var failedScans = 0;
+    final failureCodes = <String>{};
     loginIssue = '$step.';
     final screen = await _waitForScreen((items) {
       frames++;
@@ -154,11 +155,20 @@ class GameEngine {
       if (items.any(_isAccountRowTime)) labelsSeen.add('Thời gian đăng nhập');
       if (_accountSwitchOnEntry(items) != null) labelsSeen.add('Đổi tài khoản');
       return matches(items);
-    }, onScanFailed: () => failedScans++);
+    }, onScanFailed: (error) {
+      failedScans++;
+      final detail = error.details;
+      if (detail is String &&
+          RegExp(r'^(?:CAPTURE_UNSUPPORTED|CAPTURE_BITMAP_FAILED|TEXT_RECOGNITION_FAILED|GAME_NOT_FOREGROUND_(?:BEFORE_CAPTURE|AFTER_CAPTURE|AFTER_OCR)|ANDROID_SCREENSHOT_ERROR_\d+)$')
+              .hasMatch(detail)) {
+        failureCodes.add(detail);
+      }
+    });
     if (screen.isEmpty && !cancelled) {
       final seen = labelsSeen.isEmpty ? 'không có nhãn mốc' : labelsSeen.join(', ');
       loginIssue = '$step. OCR trong $frames khung hình: $seen. '
-          'Lượt quét lỗi: $failedScans.';
+          'Lượt quét lỗi: $failedScans.'
+          '${failureCodes.isEmpty ? '' : ' ${failureCodes.join(', ')}.'}';
     }
     return screen;
   }
@@ -1322,7 +1332,7 @@ class GameEngine {
 
   Future<List<GameText>> _waitForScreen(
     bool Function(List<GameText>) matches, {
-    void Function()? onScanFailed,
+    void Function(PlatformException)? onScanFailed,
   }) async {
     final timer = Stopwatch()..start();
     while (!cancelled && timer.elapsed < const Duration(seconds: 12)) {
@@ -1333,7 +1343,7 @@ class GameEngine {
         }
       } on PlatformException catch (error) {
         if (error.code != 'SCAN_FAILED') rethrow;
-        onScanFailed?.call();
+        onScanFailed?.call(error);
       }
       await Future<void>.delayed(const Duration(milliseconds: 400));
     }
