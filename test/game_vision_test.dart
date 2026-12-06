@@ -215,6 +215,38 @@ void main() {
     expect(taps, 2);
   });
 
+  test('Recognizes the downward arrow shape at the HONOR proportions', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final screen = img.Image(width: 572, height: 1280);
+    img.fill(screen, color: img.ColorRgb8(255, 255, 255));
+    img.fillRect(screen, x1: 80, y1: 802, x2: 492, y2: 866,
+        color: img.ColorRgb8(82, 164, 199));
+    var taps = 0;
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'captureGame':
+          return img.encodePng(screen);
+        case 'gameGesture':
+          expect(call.arguments['x'], closeTo(442, 3));
+          expect(call.arguments['y'], closeTo(566, 3));
+          taps++;
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    expect(await engine.tapSavedAccountsArrow([]), isFalse);
+    final gray = img.ColorRgb8(128, 134, 137);
+    img.drawLine(screen, x1: 436, y1: 563, x2: 442, y2: 569, color: gray);
+    img.drawLine(screen, x1: 442, y1: 569, x2: 448, y2: 563, color: gray);
+    expect(await engine.tapSavedAccountsArrow([]), isTrue);
+    expect(taps, 1);
+  });
+
   test('Starts from an open account list without pressing the arrow again', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

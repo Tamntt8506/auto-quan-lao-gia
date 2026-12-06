@@ -148,17 +148,21 @@ extension GameVision on GameEngine {
       // missed both labels. The cyan submit button is well below the arrow.
       final screen = img.decodeImage(bytes);
       loginIssue = '${previousIssue ?? ''} Ảnh chụp không khớp mẫu mũi tên.';
-      if (arrow == null || screen == null) return false;
+      if (screen == null) return false;
+      final target = arrow == null
+          ? _findLoginFormArrow(screen)
+          : (x: arrow.x, y: arrow.y);
+      if (target == null) return false;
       loginIssue = '${previousIssue ?? ''} Đã thấy mũi tên, '
           'chưa xác nhận được nút Đăng nhập màu xanh.';
-      final y = (arrow.y + screen.width * 0.47).round();
+      final y = (target.y + screen.width * 0.47).round();
       if (y >= screen.height) return false;
       final cyan = [0.28, 0.36, 0.65, 0.73].every((fraction) =>
           _isCyanLoginButton(screen.getPixel((screen.width * fraction).round(), y)));
       if (!cyan) return false;
       loginIssue = '${previousIssue ?? ''} Đã xác nhận mũi tên và nút xanh, '
           'Android chưa xác nhận thao tác chạm.';
-      return gameGesture(arrow.x, arrow.y);
+      return gameGesture(target.x, target.y);
     }
     if (arrow != null) return gameGesture(arrow.x, arrow.y);
 
@@ -171,6 +175,40 @@ extension GameVision on GameEngine {
     final x = title.x + 1.32 * (recovery.x - title.x);
     final y = title.y + 0.46 * (recovery.y - title.y);
     return gameGesture(x, y);
+  }
+
+  ({double x, double y})? _findLoginFormArrow(img.Image screen) {
+    // The arrow sits at the right edge of the username field in the
+    // centered login dialog. Look for its downward V on a white background.
+    final scale = screen.width / 572;
+    final arm = (6 * scale).round();
+    if (arm < 3) return null;
+    final x = (screen.width * 0.772).round();
+    bool gray(int px, int py) {
+      if (px < 0 || py < 0 || px >= screen.width || py >= screen.height) {
+        return false;
+      }
+      final pixel = screen.getPixel(px, py);
+      return pixel.r >= 75 && pixel.r <= 180 &&
+          (pixel.r - pixel.g).abs() <= 28 &&
+          (pixel.g - pixel.b).abs() <= 28;
+    }
+
+    final top = (screen.height * 0.425).round();
+    final bottom = (screen.height * 0.455).round();
+    int? arrowY;
+    for (var y = top; y <= bottom; y++) {
+      if (!gray(x - arm, y) || !gray(x + arm, y) ||
+          !gray(x, y + arm)) continue;
+      final surround = [x - 2 * arm, x + 2 * arm].every((px) {
+        final pixel = screen.getPixel(px, y);
+        return pixel.r >= 235 && pixel.g >= 235 && pixel.b >= 235;
+      });
+      if (!surround || gray(x, y)) continue;
+      if (arrowY != null && y - arrowY > arm) return null;
+      arrowY ??= y;
+    }
+    return arrowY == null ? null : (x: x.toDouble(), y: arrowY + arm / 2);
   }
 
   Future<bool?> exileReadyBadge() async {
