@@ -1309,39 +1309,58 @@ class GameEngine {
   }
 
   Future<bool> selectServerAndEnter(AccountProfile profile) async {
-    final code = RegExp(r'^vnm\s*[-–]?\s*s\s*' +
-        profile.server.toString() + r'(?:\s+đổi server)?$');
-    GameText? matchingEntry(List<GameText> items) {
+    final serverCode = RegExp(r'^vnm\s*[-–—]?\s*s\s*([0-9]+)(?:\s+đổi\s*server)?$');
+    bool matchesProfile(GameText item) =>
+        serverCode.firstMatch(normalize(item.text))?.group(1) ==
+        profile.server.toString();
+    ({GameText enter, GameText? server, GameText? change})? entry(
+      List<GameText> items,
+    ) {
       if (_hasLabels(items, ['Danh sách Server'])) return null;
       final enter = items.where((item) => normalize(item.text) == 'vào game').singleOrNull;
       if (enter == null) return null;
-      final server = items.where((item) =>
-          code.hasMatch(normalize(item.text)) &&
+      bool onServerBar(GameText item) =>
           item.y < enter.y && enter.y - item.y <= 8 * enter.height &&
-          (item.x - enter.x).abs() <= 5 * enter.height).singleOrNull;
-      return server == null ? null : enter;
+          (item.x - enter.x).abs() <= 9 * enter.height;
+      final server = items.where((item) => onServerBar(item) &&
+          serverCode.hasMatch(normalize(item.text))).singleOrNull;
+      final change = items.where((item) => onServerBar(item) &&
+          item.x > enter.x &&
+          RegExp(r'^đổi\s*server$').hasMatch(normalize(item.text))).singleOrNull;
+      return server == null && change == null
+          ? null
+          : (enter: enter, server: server, change: change);
     }
     loginIssue = 'Chưa nhận diện được thanh server trên màn hình Vào Game.';
-    final screen = await _waitForScreen((items) =>
-        matchingEntry(items) != null ||
-        _hasLabels(items, ['Vào Game', 'Đổi server']));
-    final current = matchingEntry(screen);
-    if (current != null) {
+    final screen = await _waitForScreen((items) => entry(items) != null);
+    final current = entry(screen);
+    if (current == null) return false;
+    final server = current.server;
+    if (server != null && matchesProfile(server)) {
       loginIssue = 'Server đã khớp nhưng thao tác Vào Game chưa được xác nhận.';
-      return gameGesture(current.x, current.y);
+      return gameGesture(current.enter.x, current.enter.y);
     }
-    loginIssue = 'Không mở được danh sách Đổi Server.';
-    if (!await tapRecognizedText(screen, 'Đổi server')) return false;
+    loginIssue = 'Android chưa xác nhận thao tác chạm Đổi Server.';
+    final change = current.change;
+    if (change != null) {
+      if (!await gameGesture(change.x, change.y)) return false;
+    } else if (server != null) {
+      // On this screen the control is on the right side of the server bar.
+      final x = current.enter.x + 1.75 * (current.enter.y - server.y);
+      if (!await gameGesture(x, server.y)) return false;
+    }
 
-    loginIssue = 'Không mở được thẻ Server của tôi.';
+    loginIssue = 'Đã chạm Đổi Server nhưng chưa nhận diện được danh sách server.';
     final tabs = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
+    if (tabs.isEmpty) return false;
+    loginIssue = 'Không mở được thẻ Server của tôi.';
     if (!await tapRecognizedText(tabs, 'Server của tôi')) return false;
 
     loginIssue = 'Chưa thấy server của hồ sơ trong danh sách Server của tôi.';
     final list = await _waitForScreen((items) =>
         _hasLabels(items, ['Danh sách Server', 'Server của tôi']) &&
-        items.any((item) => code.hasMatch(normalize(item.text))));
-    final rows = list.where((item) => code.hasMatch(normalize(item.text)));
+        items.any(matchesProfile));
+    final rows = list.where(matchesProfile);
     if (cancelled || rows.length != 1) return false;
 
     final row = rows.single;
@@ -1360,8 +1379,11 @@ class GameEngine {
 
     loginIssue = 'Chưa xác nhận được server sau khi chọn.';
     if (!await gameGesture(row.x, row.y)) return false;
-    final verified = await _waitForScreen((items) => matchingEntry(items) != null);
-    final enter = matchingEntry(verified);
+    final verified = await _waitForScreen((items) {
+      final server = entry(items)?.server;
+      return server != null && matchesProfile(server);
+    });
+    final enter = entry(verified)?.enter;
     return enter != null && await gameGesture(enter.x, enter.y);
   }
 

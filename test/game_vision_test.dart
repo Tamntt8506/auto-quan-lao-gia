@@ -16,6 +16,36 @@ class _NoEntryOcrEngine extends GameEngine {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Opens the server list when OCR merges a different server and its control', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final taps = <Object?>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 40, 'right': x + 40, 'top': y - 12, 'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (taps.length) {
+          0 => [label('VNM-S561 Đổi Server', 335, 874), label('Vào Game', 286, 950)],
+          1 => [label('Danh sách Server', 286, 300), label('Server của tôi', 180, 370)],
+          2 => [label('Danh sách Server', 286, 300), label('Server của tôi', 180, 370),
+                label('VNM-S563', 350, 500)],
+          _ => [label('VNM-S563', 286, 874), label('Vào Game', 286, 950)],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      if (taps.isEmpty) expect(call.arguments['x'], 419);
+      taps.add(call.arguments['y']);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().selectServerAndEnter(
+      const AccountProfile(username: 'test-profile', server: 563),
+    ), isTrue);
+    expect(taps, [874, 370, 500, 950]);
+  });
+
   test('Enters directly when the displayed server matches the saved profile', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
