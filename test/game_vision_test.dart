@@ -16,6 +16,41 @@ class _NoEntryOcrEngine extends GameEngine {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Closes two queued estate notices before trying to open the avatar', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var dismissed = 0;
+    var avatarReached = false;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 40, 'right': x + 40, 'top': y - 12, 'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return [
+          label('Xuất Phủ', 529, 109),
+          label('Phủ Trạch', 130, 1260),
+          if (dismissed < 2) ...[
+            label('Thông Báo', 285, 238),
+            label('Hoạt Động Đặc Biệt', 283, 290),
+          ],
+        ];
+      }
+      expect(call.method, 'gameGesture');
+      expect(call.arguments['x'], 529);
+      expect(call.arguments['y'], closeTo(302, 2));
+      dismissed++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    await GameEngine().openAccountMenu(tapRecognizedAvatar: () async {
+      expect(dismissed, 2);
+      avatarReached = true;
+      return false;
+    });
+    expect(avatarReached, isTrue);
+  });
+
   test('Opens the server list when OCR merges a different server and its control', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

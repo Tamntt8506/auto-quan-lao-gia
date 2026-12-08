@@ -81,11 +81,16 @@ class GameEngine {
         _isAccountPicker(items) ||
         _isAccountForm(items) ||
         _isSavedAccountList(items) ||
+        _isEstateNotice(items) ||
         _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
     if (screen.isEmpty) return [];
+    if (_isEstateNotice(screen)) {
+      screen = await _waitForEstate(screen);
+      if (screen.isEmpty) return [];
+    }
     if (_isAccountPicker(screen) || _isAccountForm(screen) ||
         _isSavedAccountList(screen)) {
       return screen;
@@ -286,8 +291,10 @@ class GameEngine {
     if (!await selectServerAndEnter(profile)) return _uncertainOutcome;
 
     loginIssue = 'Không xác minh được hồ sơ trên màn hình Phủ trạch.';
-    final home = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
-    if (home.isEmpty || !await tapAvatar()) return _uncertainOutcome;
+    final home = await _waitForEstate();
+    if (home.isEmpty) return _uncertainOutcome;
+    loginIssue = 'Đã vào Phủ trạch nhưng chưa mở được avatar nhân vật.';
+    if (!await tapAvatar()) return _uncertainOutcome;
     final player = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
     final character = profile.character.trim();
     if (character.isNotEmpty &&
@@ -311,6 +318,36 @@ class GameEngine {
     if (ready.isEmpty || cancelled) return _uncertainOutcome;
     loginIssue = null;
     return TaskOutcome.completed;
+  }
+
+  bool _isEstateNotice(List<GameText> screen) =>
+      _hasLabels(screen, ['Thông Báo', 'Hoạt Động Đặc Biệt']);
+
+  Future<List<GameText>> _waitForEstate([List<GameText>? initial]) async {
+    bool estate(List<GameText> items) => _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']);
+    var screen = initial ??
+        await _waitForScreen((items) => estate(items) || _isEstateNotice(items));
+    // Several notices can be queued. Stop retrying if the close tap fails
+    // to clear them after several attempts.
+    for (var attempt = 0; _isEstateNotice(screen) && !cancelled; attempt++) {
+      loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
+      if (attempt == 4) return [];
+      final title = screen.where((item) => normalize(item.text) == 'thông báo').singleOrNull;
+      final subtitle = screen.where((item) =>
+          normalize(item.text) == 'hoạt động đặc biệt').singleOrNull;
+      final exit = screen.where((item) => normalize(item.text) == 'xuất phủ').singleOrNull;
+      if (title == null || subtitle == null || exit == null ||
+          exit.y >= title.y || exit.x <= subtitle.x || subtitle.y <= title.y) {
+        return [];
+      }
+
+      // The notice's X is at the upper right, just below its subtitle.
+      final y = subtitle.y + (subtitle.y - title.y) * 0.24;
+      if (!await gameGesture(exit.x, y)) return [];
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      screen = await _waitForScreen((items) => estate(items) || _isEstateNotice(items));
+    }
+    return !cancelled && estate(screen) ? screen : [];
   }
 
   Future<bool> tapAccountFormSubmit(List<GameText> screen) async {
