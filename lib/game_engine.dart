@@ -240,8 +240,10 @@ class GameEngine {
   }) async {
     loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
     var form = await openAccountMenu(tapRecognizedAvatar: tapAvatar);
-    if (form.isEmpty) return _uncertainOutcome;
-    if (!_isAccountForm(form) && !_isSavedAccountList(form)) {
+    if (cancelled) return _uncertainOutcome;
+    // The form can already be visible when entry OCR times out. The arrow
+    // handler verifies both controls on one frame when given no OCR labels.
+    if (form.isNotEmpty && !_isAccountForm(form) && !_isSavedAccountList(form)) {
       loginIssue = 'Đã nhận ra hàng Google trong hộp chọn. '
           'Không xác nhận hoặc bấm được nút xanh Đăng nhập tài khoản game.';
       if (!await tapGameLoginButton(form)) return _uncertainOutcome;

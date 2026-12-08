@@ -6,8 +6,32 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+class _NoEntryOcrEngine extends GameEngine {
+  @override
+  Future<List<GameText>> openAccountMenu({
+    required Future<bool> Function() tapRecognizedAvatar,
+  }) async => [];
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Entry OCR timeout still attempts visual verification of the form', () async {
+    var attempted = false;
+    await _NoEntryOcrEngine().loginSavedProfile(
+      const AccountProfile(username: 'test-profile', server: 1),
+      tapAvatar: () async => fail('No OCR match for the estate'),
+      tapGameLoginButton: (_) async => fail('No OCR match for the picker'),
+      tapSavedAccountsArrow: (labels) async {
+        expect(labels, isEmpty);
+        attempted = true;
+        return false;
+      },
+      closePlayerSettings: () async => fail('Form verification did not pass'),
+      tapGameBack: () async => fail('Form verification did not pass'),
+    );
+    expect(attempted, isTrue);
+  });
 
   for (final opensForm in [false, true]) {
     test('Entry screen accepts ${opensForm ? 'the form' : 'the picker'} '
