@@ -30,8 +30,10 @@ void main() {
     messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
       if (call.method == 'scanGame') {
         return [
-          label('Xuất Phủ', 529, 109),
+          if (dismissed < 2) label('Xuất Phủ', 529, 109),
           label('Phủ Trạch', 130, 1260),
+          label('Môn Khách', 52, 1260),
+          label('Kinh Thành', 216, 1260),
           if (dismissed < 2) ...[
             if (dismissed == 0) label('Thông Báo', 285, 238),
             label('Hoạt Động Đặc Biệt', 283, 290),

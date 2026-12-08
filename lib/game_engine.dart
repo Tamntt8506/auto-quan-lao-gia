@@ -86,7 +86,7 @@ class GameEngine {
         _accountSwitchOnEntry(items) != null ||
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
-        _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
+        _isEstateHome(items));
     if (screen.isEmpty) return [];
     if (_isEstateNotice(screen)) {
       screen = await _waitForEstate(initial: screen, muteNotice: muteEstateNotice);
@@ -100,7 +100,7 @@ class GameEngine {
     if (_accountSwitchOnEntry(screen) == null) {
       if (!_hasLabels(screen, ['Thông tin tài khoản', 'Đổi server'])) {
         if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
-          if (!_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch']) ||
+          if (!_isEstateHome(screen) ||
               !await tapRecognizedAvatar()) {
             return [];
           }
@@ -295,31 +295,36 @@ class GameEngine {
     loginIssue = 'Không chọn hoặc xác minh được server trước khi vào game.';
     if (!await selectServerAndEnter(profile)) return _uncertainOutcome;
 
-    loginIssue = 'Không xác minh được hồ sơ trên màn hình Phủ trạch.';
+    loginIssue = 'Đã bấm Vào Game nhưng chưa nhận diện được giao diện Phủ trạch.';
     final home = await _waitForEstate(muteNotice: muteEstateNotice);
     if (home.isEmpty) return _uncertainOutcome;
     loginIssue = 'Đã vào Phủ trạch nhưng chưa mở được avatar nhân vật.';
     if (!await tapAvatar()) return _uncertainOutcome;
+    loginIssue = 'Đã chạm avatar nhưng chưa đọc được trang Thông tin người chơi.';
     final player = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
+    if (player.isEmpty) return _uncertainOutcome;
     final character = profile.character.trim();
     if (character.isNotEmpty &&
         player.where((item) => item.text.trim() == character).length != 1) {
       loginIssue = 'Đã vào game nhưng chưa xác minh được tên nhân vật trong hồ sơ.';
       return _uncertainOutcome;
     }
+    loginIssue = 'Chưa mở được Cài đặt của nhân vật để kiểm tra server.';
     if (!await tapRecognizedText(player, 'Cài đặt')) return _uncertainOutcome;
+    loginIssue = 'Chưa đọc được server trong Thông tin tài khoản.';
     final settings = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
     final serverLine = normalize('Server:${profile.serverCode}');
     final matchingServer = settings.where(
       (item) => normalize(item.text).replaceAll(' ', '') == serverLine,
     );
-    if (matchingServer.length != 1 ||
-        !await closePlayerSettings() ||
+    if (matchingServer.length != 1) return _uncertainOutcome;
+    loginIssue = 'Đã xác minh server nhưng chưa quay lại được Phủ trạch.';
+    if (!await closePlayerSettings() ||
         (await _waitForLabels(['Thông tin người chơi', 'Cài đặt'])).isEmpty ||
         !await tapGameBack()) {
       return _uncertainOutcome;
     }
-    final ready = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
+    final ready = await _waitForScreen(_isEstateHome);
     if (ready.isEmpty || cancelled) return _uncertainOutcome;
     loginIssue = null;
     return TaskOutcome.completed;
@@ -335,11 +340,24 @@ class GameEngine {
   bool _isEstateMuteLabel(GameText item) =>
       normalize(item.text) == 'hôm nay không nhắc lại';
 
+  bool _isEstateHome(List<GameText> screen) {
+    if (_isEstateNotice(screen)) return false;
+    if (_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch'])) return true;
+    final tabs = ['môn khách', 'phủ trạch', 'kinh thành', 'phụ bản', 'cửa tiệm'];
+    final footer = screen.where((item) => tabs.contains(normalize(item.text))).toList();
+    final hasEstateControl = _hasLabels(screen, ['Xuất Phủ']) ||
+        _hasLabels(screen, ['Phủ Trạch']);
+    return footer.any((anchor) => footer
+        .where((item) => (item.y - anchor.y).abs() <= 2 * anchor.height)
+        .map((item) => normalize(item.text)).toSet().length >=
+        (hasEstateControl ? 3 : 4));
+  }
+
   Future<List<GameText>> _waitForEstate({
     List<GameText>? initial,
     Future<bool> Function(GameText)? muteNotice,
   }) async {
-    bool estate(List<GameText> items) => _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']);
+    bool estate(List<GameText> items) => _isEstateHome(items);
     var screen = initial ??
         await _waitForScreen((items) => estate(items) || _isEstateNotice(items));
     // Several notices can be queued. Stop retrying if the close tap fails
@@ -439,7 +457,7 @@ class GameEngine {
     }
     final returnToEstate = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
     if (!await tapRecognizedText(returnToEstate, 'Về Phủ') ||
-        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+        (await _waitForScreen(_isEstateHome)).isEmpty) {
       return (outcome: _uncertainOutcome, confirmedAttempts: attempts);
     }
     return (
@@ -753,7 +771,7 @@ class GameEngine {
 
   Future<bool> _openEstateActivity(List<String> labels) async {
     final screen = await _waitForScreen((items) =>
-        _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']) &&
+        _isEstateHome(items) &&
         labels.any((label) => _hasLabels(items, [label])));
     final targets = screen.where((item) => labels.any(
         (label) => normalize(label) == normalize(item.text)));
@@ -779,7 +797,7 @@ class GameEngine {
       count = 1;
     }
     if (!await tapGameBack() ||
-        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+        (await _waitForScreen(_isEstateHome)).isEmpty) {
       return uncertain();
     }
     return (
@@ -834,7 +852,7 @@ class GameEngine {
       if (turns == null) return uncertain();
       if (turns.remaining == 0) {
         if (!await tapGameBack() ||
-            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+            (await _waitForScreen(_isEstateHome)).isEmpty) {
           return uncertain();
         }
         return (
@@ -902,7 +920,7 @@ class GameEngine {
       count = 1;
     }
     if (!await tapGameBack() ||
-        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+        (await _waitForScreen(_isEstateHome)).isEmpty) {
       return uncertain();
     }
     return (
@@ -947,7 +965,7 @@ class GameEngine {
       if (energy == null) return uncertain();
       if (energy == 0) {
         if (!await tapGameBack() ||
-            (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isEmpty) {
+            (await _waitForScreen(_isEstateHome)).isEmpty) {
           return uncertain();
         }
         return (
@@ -1296,7 +1314,7 @@ class GameEngine {
     if (!await tapGameBack()) return false;
     final city = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
     return await tapRecognizedText(city, 'Về Phủ') &&
-        (await _waitForLabels(['Xuất Phủ', 'Phủ Trạch'])).isNotEmpty;
+        (await _waitForScreen(_isEstateHome)).isNotEmpty;
   }
 
   Future<bool> selectSavedAccount(AccountProfile profile) async {
