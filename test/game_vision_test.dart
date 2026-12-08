@@ -10,6 +10,7 @@ class _NoEntryOcrEngine extends GameEngine {
   @override
   Future<List<GameText>> openAccountMenu({
     required Future<bool> Function() tapRecognizedAvatar,
+    Future<bool> Function(GameText)? muteEstateNotice,
   }) async => [];
 }
 
@@ -20,6 +21,7 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var dismissed = 0;
+    var muted = 0;
     var avatarReached = false;
     Map<String, Object> label(String text, int x, int y) => {
       'text': text,
@@ -33,17 +35,23 @@ void main() {
           if (dismissed < 2) ...[
             label('Thông Báo', 285, 238),
             label('Hoạt Động Đặc Biệt', 283, 290),
+            label('Hôm nay không nhắc lại', 450, 1107),
           ],
         ];
       }
       expect(call.method, 'gameGesture');
+      expect(muted, dismissed + 1);
       expect(call.arguments['x'], 529);
       expect(call.arguments['y'], closeTo(302, 2));
       dismissed++;
       return true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
-    await GameEngine().openAccountMenu(tapRecognizedAvatar: () async {
+    await GameEngine().openAccountMenu(muteEstateNotice: (label) async {
+      expect(label.text, 'Hôm nay không nhắc lại');
+      muted++;
+      return true;
+    }, tapRecognizedAvatar: () async {
       expect(dismissed, 2);
       avatarReached = true;
       return false;

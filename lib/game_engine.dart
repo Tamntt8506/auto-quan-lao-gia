@@ -76,6 +76,7 @@ class GameEngine {
 
   Future<List<GameText>> openAccountMenu({
     required Future<bool> Function() tapRecognizedAvatar,
+    Future<bool> Function(GameText)? muteEstateNotice,
   }) async {
     var screen = await _waitForScreen((items) =>
         _isAccountPicker(items) ||
@@ -88,7 +89,7 @@ class GameEngine {
         _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']));
     if (screen.isEmpty) return [];
     if (_isEstateNotice(screen)) {
-      screen = await _waitForEstate(screen);
+      screen = await _waitForEstate(initial: screen, muteNotice: muteEstateNotice);
       if (screen.isEmpty) return [];
     }
     if (_isAccountPicker(screen) || _isAccountForm(screen) ||
@@ -240,12 +241,16 @@ class GameEngine {
     required Future<bool> Function() tapAvatar,
     required Future<bool> Function(List<GameText>) tapGameLoginButton,
     required Future<bool> Function(List<GameText>) tapSavedAccountsArrow,
+    Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function(GameText)? tapVerifiedVisualSubmit,
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
   }) async {
     loginIssue = 'Không mở được mục Đổi tài khoản trên màn hình game.';
-    var form = await openAccountMenu(tapRecognizedAvatar: tapAvatar);
+    var form = await openAccountMenu(
+      tapRecognizedAvatar: tapAvatar,
+      muteEstateNotice: muteEstateNotice,
+    );
     if (cancelled) return _uncertainOutcome;
     // The form can already be visible when entry OCR times out. The arrow
     // handler verifies both controls on one frame when given no OCR labels.
@@ -291,7 +296,7 @@ class GameEngine {
     if (!await selectServerAndEnter(profile)) return _uncertainOutcome;
 
     loginIssue = 'Không xác minh được hồ sơ trên màn hình Phủ trạch.';
-    final home = await _waitForEstate();
+    final home = await _waitForEstate(muteNotice: muteEstateNotice);
     if (home.isEmpty) return _uncertainOutcome;
     loginIssue = 'Đã vào Phủ trạch nhưng chưa mở được avatar nhân vật.';
     if (!await tapAvatar()) return _uncertainOutcome;
@@ -321,9 +326,14 @@ class GameEngine {
   }
 
   bool _isEstateNotice(List<GameText> screen) =>
-      _hasLabels(screen, ['Thông Báo', 'Hoạt Động Đặc Biệt']);
+      _hasLabels(screen, ['Thông Báo']) &&
+      (_hasLabels(screen, ['Hoạt Động Đặc Biệt']) ||
+       _hasLabels(screen, ['Hôm nay không nhắc lại']));
 
-  Future<List<GameText>> _waitForEstate([List<GameText>? initial]) async {
+  Future<List<GameText>> _waitForEstate({
+    List<GameText>? initial,
+    Future<bool> Function(GameText)? muteNotice,
+  }) async {
     bool estate(List<GameText> items) => _hasLabels(items, ['Xuất Phủ', 'Phủ Trạch']);
     var screen = initial ??
         await _waitForScreen((items) => estate(items) || _isEstateNotice(items));
@@ -336,13 +346,23 @@ class GameEngine {
       final subtitle = screen.where((item) =>
           normalize(item.text) == 'hoạt động đặc biệt').singleOrNull;
       final exit = screen.where((item) => normalize(item.text) == 'xuất phủ').singleOrNull;
-      if (title == null || subtitle == null || exit == null ||
-          exit.y >= title.y || exit.x <= subtitle.x || subtitle.y <= title.y) {
+      if (title == null || exit == null ||
+          exit.y >= title.y || exit.x <= title.x) {
         return [];
+      }
+      final mute = screen.where((item) =>
+          normalize(item.text) == 'hôm nay không nhắc lại' &&
+          item.y > title.y).singleOrNull;
+      if (mute != null && muteNotice != null) {
+        loginIssue = 'Chưa xác nhận được ô Hôm nay không nhắc lại.';
+        if (!await muteNotice(mute)) return [];
       }
 
       // The notice's X is at the upper right, just below its subtitle.
-      final y = subtitle.y + (subtitle.y - title.y) * 0.24;
+      final y = subtitle != null && subtitle.y > title.y
+          ? subtitle.y + (subtitle.y - title.y) * 0.24
+          : title.y + 1.8 * title.height;
+      loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
       if (!await gameGesture(exit.x, y)) return [];
       await Future<void>.delayed(const Duration(milliseconds: 650));
       screen = await _waitForScreen((items) => estate(items) || _isEstateNotice(items));

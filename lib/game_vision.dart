@@ -114,6 +114,7 @@ extension GameVision on GameEngine {
       ),
       tapGameBack: tapGameBack,
       tapSavedAccountsArrow: tapSavedAccountsArrow,
+      muteEstateNotice: muteEstateNotice,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
     );
   }
@@ -247,15 +248,19 @@ extension GameVision on GameEngine {
     ) != null;
   }
 
-  Future<bool> ensureQuickEducation(GameText label) async {
-    final x = label.right + 1.2 * label.height;
-    final y = label.y;
+  Future<bool> ensureQuickEducation(GameText label) =>
+      _ensureChecked(label.right + 1.2 * label.height, label.y, label.height);
 
+  Future<bool> muteEstateNotice(GameText label) =>
+      _ensureChecked(2 * label.x - label.right - 0.85 * label.height,
+          label.y, label.height);
+
+  Future<bool> _ensureChecked(double x, double y, double labelHeight) async {
     Future<bool?> checked() async {
       final bytes = await capture();
       final screen = bytes == null ? null : img.decodeImage(bytes);
-      if (screen == null || cancelled || label.height <= 0) return null;
-      final radius = (label.height * 0.55).round();
+      if (screen == null || cancelled || labelHeight <= 0) return null;
+      final radius = (labelHeight * 0.55).round();
       final left = x.round() - radius;
       final top = y.round() - radius;
       final right = x.round() + radius;
