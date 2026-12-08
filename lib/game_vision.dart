@@ -101,11 +101,7 @@ extension GameVision on GameEngine {
   Future<TaskOutcome> loginRecognizedProfile(AccountProfile profile) {
     return loginSavedProfile(
       profile,
-      tapAvatar: () => tapImage(
-        'assets/game_vision/profile_avatar.png',
-        referenceScreenWidth: 720,
-        searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
-      ),
+      tapAvatar: tapEstateAvatar,
       tapGameLoginButton: tapGameLoginChoice,
       closePlayerSettings: () => tapImage(
         'assets/game_vision/dialog_close.png',
@@ -117,6 +113,27 @@ extension GameVision on GameEngine {
       muteEstateNotice: muteEstateNotice,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
     );
+  }
+
+  Future<bool> tapEstateAvatar() async {
+    if (await tapImage(
+      'assets/game_vision/profile_avatar.png',
+      referenceScreenWidth: 720,
+      searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
+    )) return true;
+
+    final labels = await scan();
+    final exit = labels.where(
+      (item) => normalize(item.text) == 'xuất phủ',
+    ).singleOrNull;
+    if (exit == null ||
+        labels.any((item) => normalize(item.text) == 'thông báo') ||
+        !labels.any((item) =>
+            normalize(item.text) == 'phủ trạch' && item.y > 2 * exit.y)) {
+      return false;
+    }
+    // The avatar sits on the left beneath the same header as Xuất Phủ.
+    return gameGesture(0.095 * exit.right, exit.y + 0.12 * exit.right);
   }
 
   Future<bool> tapVerifiedVisualSubmit(GameText username) async {

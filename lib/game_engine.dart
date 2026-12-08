@@ -20,6 +20,8 @@ class GameText {
 
 class GameEngine {
   static const channel = MethodChannel('auto_quan/accessibility');
+  static const _estateAvatarIssue =
+      'Đã nhận diện Phủ trạch nhưng chưa mở được avatar nhân vật.';
 
   bool cancelled = false;
   String? loginIssue;
@@ -100,10 +102,9 @@ class GameEngine {
     if (_accountSwitchOnEntry(screen) == null) {
       if (!_hasLabels(screen, ['Thông tin tài khoản', 'Đổi server'])) {
         if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
-          if (!_isEstateHome(screen) ||
-              !await tapRecognizedAvatar()) {
-            return [];
-          }
+          if (!_isEstateHome(screen)) return [];
+          loginIssue = _estateAvatarIssue;
+          if (!await tapRecognizedAvatar()) return [];
           screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
         }
 
@@ -251,7 +252,9 @@ class GameEngine {
       tapRecognizedAvatar: tapAvatar,
       muteEstateNotice: muteEstateNotice,
     );
-    if (cancelled) return _uncertainOutcome;
+    if (cancelled || (form.isEmpty && loginIssue == _estateAvatarIssue)) {
+      return _uncertainOutcome;
+    }
     // The form can already be visible when entry OCR times out. The arrow
     // handler verifies both controls on one frame when given no OCR labels.
     if (form.isNotEmpty && !_isAccountForm(form) && !_isSavedAccountList(form)) {

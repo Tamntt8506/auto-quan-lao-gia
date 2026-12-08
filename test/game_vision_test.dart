@@ -17,6 +17,34 @@ class _NoEntryOcrEngine extends GameEngine {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Uses the estate header to locate an avatar with a different portrait', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var tapped = false;
+    Map<String, Object> label(String text, int right, int y) => {
+      'text': text, 'left': right - 70, 'right': right,
+      'top': y - 10, 'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'captureGame':
+          return img.encodePng(img.Image(width: 572, height: 1280));
+        case 'scanGame':
+          return [label('Xuất Phủ', 570, 108), label('Phủ Trạch', 160, 1265)];
+        case 'gameGesture':
+          expect(call.arguments['x'], closeTo(54, 1));
+          expect(call.arguments['y'], closeTo(176, 1));
+          tapped = true;
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().tapEstateAvatar(), isTrue);
+    expect(tapped, isTrue);
+  });
+
   test('Closes two queued estate notices before trying to open the avatar', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
