@@ -1238,6 +1238,7 @@ class GameEngine {
       ..sort((a, b) => a.y.compareTo(b.y));
 
     const maxScrolls = 8;
+    ({double x, double top, double bottom})? swipe;
     for (var scrolls = 0; scrolls <= maxScrolls && !cancelled; scrolls++) {
       final screen = await _waitForScreen((items) => rowTimes(items).isNotEmpty);
       final times = rowTimes(screen);
@@ -1263,15 +1264,19 @@ class GameEngine {
         loginIssue = 'Có nhiều hàng tài khoản khớp. AUTO đã dừng ở danh sách.';
         return false;
       }
-      if (scrolls == maxScrolls || times.length < 2) {
+      // Refresh the swipe lane when OCR sees enough of the list. A partly
+      // clipped frame can still confirm the list with a single timestamp.
+      if (times.length >= 2 && times.last.y - times.first.y >= times.first.height) {
+        swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
+      }
+      if (scrolls == maxScrolls || swipe == null) {
         loginIssue = 'Chưa thấy hồ sơ đã chọn trong danh sách game sau khi '
-            'cuộn $scrolls lần.';
+            'cuộn $scrolls lần (nhận ra ${times.length} dòng thời gian).';
         return false;
       }
-
-      // Swipe over the login-time text, away from the delete icons on the right.
-      final x = times.first.x;
-      if (!await gameGesture(x, times.last.y, endX: x, endY: times.first.y)) {
+      if (!await gameGesture(
+        swipe.x, swipe.bottom, endX: swipe.x, endY: swipe.top,
+      )) {
         loginIssue = 'Không cuộn được danh sách tài khoản trong game.';
         return false;
       }
