@@ -1239,18 +1239,18 @@ class GameEngine {
         .toList()
       ..sort((a, b) => a.y.compareTo(b.y));
 
-    const maxScrolls = 8;
     ({double x, double top, double bottom})? swipe;
-    for (var scrolls = 0; scrolls <= maxScrolls && !cancelled; scrolls++) {
+    String? previousViewport;
+    var unchangedSwipes = 0;
+    while (!cancelled) {
       final screen = await _waitForScreen((items) => rowTimes(items).isNotEmpty);
       final times = rowTimes(screen);
       if (times.isEmpty) {
         loginIssue = 'Không nhận diện được các hàng tài khoản đã lưu trong game.';
         return false;
       }
-      final rows = screen.where(
-        (item) => item.text.trim() == username &&
-            times.any((time) {
+      final names = screen.where(
+        (item) => times.any((time) {
               final gap = time.y - item.y;
               final left = 2 * item.x - item.right;
               final timeLeft = 2 * time.x - time.right;
@@ -1258,6 +1258,7 @@ class GameEngine {
                   (timeLeft - left).abs() <= item.height;
             }),
       ).toList();
+      final rows = names.where((item) => item.text.trim() == username).toList();
       if (rows.length == 1) {
         loginIssue = 'Đã thấy đúng tài khoản nhưng chưa xác nhận được thao tác chạm.';
         return gameGesture(rows.single.x, rows.single.y);
@@ -1271,9 +1272,21 @@ class GameEngine {
       if (times.length >= 2 && times.last.y - times.first.y >= times.first.height) {
         swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
       }
-      if (scrolls == maxScrolls || swipe == null) {
-        loginIssue = 'Chưa thấy hồ sơ đã chọn trong danh sách game sau khi '
-            'cuộn $scrolls lần (nhận ra ${times.length} dòng thời gian).';
+      if (swipe == null) {
+        loginIssue = 'Chưa xác định được vùng cuộn của danh sách tài khoản.';
+        return false;
+      }
+      // Compare both the visible rows and their positions. A frame with
+      // partial OCR can change the signature without ending the search.
+      final visibleRows = [...names, ...times]
+        ..sort((a, b) => a.y.compareTo(b.y));
+      final viewport = visibleRows.map((item) =>
+          (normalize(item.text), (item.y / 4).round())).toList();
+      final signature = viewport.toString();
+      unchangedSwipes = signature == previousViewport ? unchangedSwipes + 1 : 0;
+      previousViewport = signature;
+      if (unchangedSwipes >= 3) {
+        loginIssue = 'Danh sách không cuộn thêm. Chưa thấy hồ sơ đã chọn.';
         return false;
       }
       if (!await gameGesture(
