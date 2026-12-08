@@ -325,10 +325,15 @@ class GameEngine {
     return TaskOutcome.completed;
   }
 
-  bool _isEstateNotice(List<GameText> screen) =>
-      _hasLabels(screen, ['Thông Báo']) &&
-      (_hasLabels(screen, ['Hoạt Động Đặc Biệt']) ||
-       _hasLabels(screen, ['Hôm nay không nhắc lại']));
+  bool _isEstateNotice(List<GameText> screen) {
+    final title = _hasLabels(screen, ['Thông Báo']);
+    final subtitle = _hasLabels(screen, ['Hoạt Động Đặc Biệt']);
+    final mute = screen.any(_isEstateMuteLabel);
+    return (title && (subtitle || mute)) || (subtitle && mute);
+  }
+
+  bool _isEstateMuteLabel(GameText item) =>
+      normalize(item.text) == 'hôm nay không nhắc lại';
 
   Future<List<GameText>> _waitForEstate({
     List<GameText>? initial,
@@ -346,24 +351,27 @@ class GameEngine {
       final subtitle = screen.where((item) =>
           normalize(item.text) == 'hoạt động đặc biệt').singleOrNull;
       final exit = screen.where((item) => normalize(item.text) == 'xuất phủ').singleOrNull;
-      if (title == null || exit == null ||
-          exit.y >= title.y || exit.x <= title.x) {
+      final header = subtitle ?? title;
+      if (header == null) return [];
+      final mute = screen.where((item) =>
+          _isEstateMuteLabel(item) && item.y > header.y).singleOrNull;
+      final x = exit?.x ?? (mute == null ? null : mute.right - 1.3 * mute.height);
+      if (x == null || x <= header.x || (exit != null && exit.y >= header.y)) {
         return [];
       }
-      final mute = screen.where((item) =>
-          normalize(item.text) == 'hôm nay không nhắc lại' &&
-          item.y > title.y).singleOrNull;
       if (mute != null && muteNotice != null) {
         loginIssue = 'Chưa xác nhận được ô Hôm nay không nhắc lại.';
         if (!await muteNotice(mute)) return [];
       }
 
       // The notice's X is at the upper right, just below its subtitle.
-      final y = subtitle != null && subtitle.y > title.y
-          ? subtitle.y + (subtitle.y - title.y) * 0.24
-          : title.y + 1.8 * title.height;
+      final y = subtitle == null
+          ? header.y + 1.8 * header.height
+          : subtitle.y + (title != null && subtitle.y > title.y
+              ? (subtitle.y - title.y) * 0.24
+              : subtitle.height * 0.55);
       loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
-      if (!await gameGesture(exit.x, y)) return [];
+      if (!await gameGesture(x, y)) return [];
       await Future<void>.delayed(const Duration(milliseconds: 650));
       screen = await _waitForScreen((items) => estate(items) || _isEstateNotice(items));
     }

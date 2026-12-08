@@ -33,7 +33,7 @@ void main() {
           label('Xuất Phủ', 529, 109),
           label('Phủ Trạch', 130, 1260),
           if (dismissed < 2) ...[
-            label('Thông Báo', 285, 238),
+            if (dismissed == 0) label('Thông Báo', 285, 238),
             label('Hoạt Động Đặc Biệt', 283, 290),
             label('Hôm nay không nhắc lại', 450, 1107),
           ],
