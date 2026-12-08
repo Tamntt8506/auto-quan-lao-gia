@@ -252,8 +252,8 @@ void main() {
         case 'captureGame':
           return img.encodePng(screen);
         case 'gameGesture':
-          expect(call.arguments['x'], closeTo(442, 3));
-          expect(call.arguments['y'], closeTo(566, 3));
+          expect(call.arguments['x'], closeTo(taps == 0 ? 442 : 286, 3));
+          expect(call.arguments['y'], closeTo(taps == 0 ? 566 : 835, 3));
           taps++;
           return true;
         default:
@@ -269,6 +269,13 @@ void main() {
     img.drawLine(screen, x1: 442, y1: 569, x2: 448, y2: 563, color: gray);
     expect(await engine.tapSavedAccountsArrow([]), isTrue);
     expect(taps, 1);
+    GameText usernameAt(int y) => GameText.fromMap({
+      'text': 'test-profile',
+      'left': 175, 'right': 250, 'top': y - 10, 'bottom': y + 10,
+    });
+    expect(await engine.tapVerifiedVisualSubmit(usernameAt(640)), isFalse);
+    expect(await engine.tapVerifiedVisualSubmit(usernameAt(567)), isTrue);
+    expect(taps, 2);
   });
 
   test('Starts from an open account list without pressing the arrow again', () async {

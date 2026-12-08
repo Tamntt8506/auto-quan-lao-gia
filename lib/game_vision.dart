@@ -114,7 +114,29 @@ extension GameVision on GameEngine {
       ),
       tapGameBack: tapGameBack,
       tapSavedAccountsArrow: tapSavedAccountsArrow,
+      tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
     );
+  }
+
+  Future<bool> tapVerifiedVisualSubmit(GameText username) async {
+    final bytes = await capture();
+    final screen = bytes == null ? null : img.decodeImage(bytes);
+    if (screen == null || cancelled) return false;
+    final arrow = _findLoginFormArrow(screen);
+    if (arrow == null ||
+        (username.y - arrow.y).abs() > 0.025 * screen.width ||
+        username.x < 0.24 * screen.width || username.x >= arrow.x) {
+      return false;
+    }
+    final y = (arrow.y + 0.47 * screen.width).round();
+    final offset = (0.035 * screen.width).round();
+    if (y - offset < 0 || y + offset >= screen.height) return false;
+    final cyan = [y - offset, y + offset].every((row) =>
+        [0.28, 0.36, 0.65, 0.73].every((fraction) =>
+            _isCyanLoginButton(
+              screen.getPixel((screen.width * fraction).round(), row),
+            )));
+    return cyan && await gameGesture(screen.width / 2, y.toDouble());
   }
 
   Future<bool> tapSavedAccountsArrow(List<GameText> labels) async {

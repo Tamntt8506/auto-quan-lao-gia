@@ -235,6 +235,7 @@ class GameEngine {
     required Future<bool> Function() tapAvatar,
     required Future<bool> Function(List<GameText>) tapGameLoginButton,
     required Future<bool> Function(List<GameText>) tapSavedAccountsArrow,
+    Future<bool> Function(GameText)? tapVerifiedVisualSubmit,
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
   }) async {
@@ -265,19 +266,20 @@ class GameEngine {
       return _uncertainOutcome;
     }
 
-    final selected = await _waitForScreen((items) =>
-        _isAccountForm(items) &&
-        items.any((item) => item.text.trim() == profile.username.trim()) &&
-        items.every((item) =>
-            !normalize(item.text).startsWith('thời gian đăng nhập')));
-    final usernames = selected.where(
+    Iterable<GameText> matchingUsernames(List<GameText> items) => items.where(
       (item) => item.text.trim() == profile.username.trim(),
     );
-    loginIssue = 'Không xác minh được tài khoản đã chọn hoặc nút Đăng nhập trong biểu mẫu.';
-    if (usernames.length != 1 ||
-        selected.any((item) =>
-            normalize(item.text).startsWith('thời gian đăng nhập')) ||
-        !await tapAccountFormSubmit(selected)) {
+    loginIssue = 'Chưa đọc được đúng tên tài khoản trong ô đăng nhập sau khi chọn.';
+    final selected = await _waitForScreen((items) =>
+        matchingUsernames(items).length == 1 &&
+        !items.any(_isAccountRowTime) &&
+        (_isAccountForm(items) || tapVerifiedVisualSubmit != null));
+    if (selected.isEmpty) return _uncertainOutcome;
+
+    loginIssue = 'Đã đọc đúng tên tài khoản nhưng chưa xác nhận được nút Đăng nhập.';
+    if (!await tapAccountFormSubmit(selected) &&
+        (tapVerifiedVisualSubmit == null ||
+         !await tapVerifiedVisualSubmit(matchingUsernames(selected).single))) {
       return _uncertainOutcome;
     }
     loginIssue = 'Không chọn hoặc xác minh được server trước khi vào game.';
