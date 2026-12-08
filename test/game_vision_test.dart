@@ -16,6 +16,30 @@ class _NoEntryOcrEngine extends GameEngine {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Enters directly when the displayed server matches the saved profile', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final taps = <Object?>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 40, 'right': x + 40, 'top': y - 12, 'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return [label('VNM-S561 Đổi Server', 335, 874),
+                label('Vào Game', 286, 950)];
+      }
+      expect(call.method, 'gameGesture');
+      taps.add(call.arguments['y']);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().selectServerAndEnter(
+      const AccountProfile(username: 'test-profile', server: 561),
+    ), isTrue);
+    expect(taps, [950]);
+  });
+
   test('Entry OCR timeout still attempts visual verification of the form', () async {
     var attempted = false;
     await _NoEntryOcrEngine().loginSavedProfile(

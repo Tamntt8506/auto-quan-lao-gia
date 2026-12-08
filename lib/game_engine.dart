@@ -289,6 +289,12 @@ class GameEngine {
     final home = await _waitForLabels(['Xuất Phủ', 'Phủ Trạch']);
     if (home.isEmpty || !await tapAvatar()) return _uncertainOutcome;
     final player = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
+    final character = profile.character.trim();
+    if (character.isNotEmpty &&
+        player.where((item) => item.text.trim() == character).length != 1) {
+      loginIssue = 'Đã vào game nhưng chưa xác minh được tên nhân vật trong hồ sơ.';
+      return _uncertainOutcome;
+    }
     if (!await tapRecognizedText(player, 'Cài đặt')) return _uncertainOutcome;
     final settings = await _waitForLabels(['Thông tin tài khoản', 'Đổi server']);
     final serverLine = normalize('Server:${profile.serverCode}');
@@ -1303,17 +1309,39 @@ class GameEngine {
   }
 
   Future<bool> selectServerAndEnter(AccountProfile profile) async {
-    final screen = await _waitForLabels(['Vào Game', 'Đổi server']);
+    final code = RegExp(r'^vnm\s*[-–]?\s*s\s*' +
+        profile.server.toString() + r'(?:\s+đổi server)?$');
+    GameText? matchingEntry(List<GameText> items) {
+      if (_hasLabels(items, ['Danh sách Server'])) return null;
+      final enter = items.where((item) => normalize(item.text) == 'vào game').singleOrNull;
+      if (enter == null) return null;
+      final server = items.where((item) =>
+          code.hasMatch(normalize(item.text)) &&
+          item.y < enter.y && enter.y - item.y <= 8 * enter.height &&
+          (item.x - enter.x).abs() <= 5 * enter.height).singleOrNull;
+      return server == null ? null : enter;
+    }
+    loginIssue = 'Chưa nhận diện được thanh server trên màn hình Vào Game.';
+    final screen = await _waitForScreen((items) =>
+        matchingEntry(items) != null ||
+        _hasLabels(items, ['Vào Game', 'Đổi server']));
+    final current = matchingEntry(screen);
+    if (current != null) {
+      loginIssue = 'Server đã khớp nhưng thao tác Vào Game chưa được xác nhận.';
+      return gameGesture(current.x, current.y);
+    }
+    loginIssue = 'Không mở được danh sách Đổi Server.';
     if (!await tapRecognizedText(screen, 'Đổi server')) return false;
 
+    loginIssue = 'Không mở được thẻ Server của tôi.';
     final tabs = await _waitForLabels(['Danh sách Server', 'Server của tôi']);
     if (!await tapRecognizedText(tabs, 'Server của tôi')) return false;
 
-    final code = normalize(profile.serverCode);
+    loginIssue = 'Chưa thấy server của hồ sơ trong danh sách Server của tôi.';
     final list = await _waitForScreen((items) =>
         _hasLabels(items, ['Danh sách Server', 'Server của tôi']) &&
-        items.any((item) => normalize(item.text) == code));
-    final rows = list.where((item) => normalize(item.text) == code);
+        items.any((item) => code.hasMatch(normalize(item.text))));
+    final rows = list.where((item) => code.hasMatch(normalize(item.text)));
     if (cancelled || rows.length != 1) return false;
 
     final row = rows.single;
@@ -1324,18 +1352,17 @@ class GameEngine {
           item.x < row.x &&
           item.y >= row.y &&
           item.y - row.y <= 2 * row.height);
-      if (nameMatches.length != 1) return false;
+      if (nameMatches.length != 1) {
+        loginIssue = 'Đã thấy server nhưng chưa xác nhận được nhân vật đi kèm.';
+        return false;
+      }
     }
 
+    loginIssue = 'Chưa xác nhận được server sau khi chọn.';
     if (!await gameGesture(row.x, row.y)) return false;
-    final verified = await _waitForScreen((items) =>
-        _hasLabels(items, ['Vào Game', profile.serverCode]) &&
-        _accountSwitchOnEntry(items) != null);
-    if (_hasLabels(verified, ['Danh sách Server']) ||
-        verified.where((item) => normalize(item.text) == code).length != 1) {
-      return false;
-    }
-    return tapRecognizedText(verified, 'Vào Game');
+    final verified = await _waitForScreen((items) => matchingEntry(items) != null);
+    final enter = matchingEntry(verified);
+    return enter != null && await gameGesture(enter.x, enter.y);
   }
 
   bool _hasLabels(
