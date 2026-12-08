@@ -11,11 +11,40 @@ class _NoEntryOcrEngine extends GameEngine {
   Future<List<GameText>> openAccountMenu({
     required Future<bool> Function() tapRecognizedAvatar,
     Future<bool> Function(GameText)? muteEstateNotice,
+    Future<bool> Function()? recoverEstateVisually,
   }) async => [];
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Locates the estate avatar from two fixed controls without OCR', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final frame = img.Image(width: 720, height: 1610);
+    for (final (name, x, y) in [
+      ('estate_exit', 611, 110),
+      ('estate_tab', 126, 1525),
+    ]) {
+      final bytes = await rootBundle.load('assets/game_vision/$name.png');
+      final patch = img.decodePng(bytes.buffer.asUint8List(
+        bytes.offsetInBytes, bytes.lengthInBytes,
+      ))!;
+      img.compositeImage(frame, patch, dstX: x, dstY: y);
+    }
+    var tapped = false;
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return img.encodePng(frame);
+      expect(call.method, 'gameGesture');
+      expect(call.arguments['x'], closeTo(68, 2));
+      expect(call.arguments['y'], closeTo(217, 3));
+      tapped = true;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().tapEstateAvatar(), isTrue);
+    expect(tapped, isTrue);
+  });
 
   test('Uses the estate header to locate an avatar with a different portrait', () async {
     final messenger =

@@ -79,6 +79,7 @@ class GameEngine {
   Future<List<GameText>> openAccountMenu({
     required Future<bool> Function() tapRecognizedAvatar,
     Future<bool> Function(GameText)? muteEstateNotice,
+    Future<bool> Function()? recoverEstateVisually,
   }) async {
     var screen = await _waitForScreen((items) =>
         _isAccountPicker(items) ||
@@ -89,11 +90,14 @@ class GameEngine {
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _isEstateHome(items));
-    if (screen.isEmpty) return [];
+    var estateConfirmed = false;
     if (_isEstateNotice(screen)) {
       screen = await _waitForEstate(initial: screen, muteNotice: muteEstateNotice);
-      if (screen.isEmpty) return [];
     }
+    if (screen.isEmpty && recoverEstateVisually != null && !cancelled) {
+      estateConfirmed = await recoverEstateVisually();
+    }
+    if (screen.isEmpty && !estateConfirmed) return [];
     if (_isAccountPicker(screen) || _isAccountForm(screen) ||
         _isSavedAccountList(screen)) {
       return screen;
@@ -102,7 +106,7 @@ class GameEngine {
     if (_accountSwitchOnEntry(screen) == null) {
       if (!_hasLabels(screen, ['Thông tin tài khoản', 'Đổi server'])) {
         if (!_hasLabels(screen, ['Thông tin người chơi', 'Cài đặt'])) {
-          if (!_isEstateHome(screen)) return [];
+          if (!estateConfirmed && !_isEstateHome(screen)) return [];
           loginIssue = _estateAvatarIssue;
           if (!await tapRecognizedAvatar()) return [];
           screen = await _waitForLabels(['Thông tin người chơi', 'Cài đặt']);
@@ -243,6 +247,7 @@ class GameEngine {
     required Future<bool> Function(List<GameText>) tapGameLoginButton,
     required Future<bool> Function(List<GameText>) tapSavedAccountsArrow,
     Future<bool> Function(GameText)? muteEstateNotice,
+    Future<bool> Function()? recoverEstateVisually,
     Future<bool> Function(GameText)? tapVerifiedVisualSubmit,
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
@@ -251,6 +256,7 @@ class GameEngine {
     var form = await openAccountMenu(
       tapRecognizedAvatar: tapAvatar,
       muteEstateNotice: muteEstateNotice,
+      recoverEstateVisually: recoverEstateVisually,
     );
     if (cancelled || (form.isEmpty && loginIssue == _estateAvatarIssue)) {
       return _uncertainOutcome;
@@ -300,7 +306,10 @@ class GameEngine {
 
     loginIssue = 'Đã bấm Vào Game nhưng chưa nhận diện được giao diện Phủ trạch.';
     final home = await _waitForEstate(muteNotice: muteEstateNotice);
-    if (home.isEmpty) return _uncertainOutcome;
+    if (home.isEmpty &&
+        (recoverEstateVisually == null || !await recoverEstateVisually())) {
+      return _uncertainOutcome;
+    }
     loginIssue = 'Đã vào Phủ trạch nhưng chưa mở được avatar nhân vật.';
     if (!await tapAvatar()) return _uncertainOutcome;
     loginIssue = 'Đã chạm avatar nhưng chưa đọc được trang Thông tin người chơi.';
@@ -328,7 +337,10 @@ class GameEngine {
       return _uncertainOutcome;
     }
     final ready = await _waitForScreen(_isEstateHome);
-    if (ready.isEmpty || cancelled) return _uncertainOutcome;
+    if (cancelled || (ready.isEmpty &&
+        (recoverEstateVisually == null || !await recoverEstateVisually()))) {
+      return _uncertainOutcome;
+    }
     loginIssue = null;
     return TaskOutcome.completed;
   }

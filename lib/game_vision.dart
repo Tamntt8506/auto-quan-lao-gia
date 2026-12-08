@@ -111,11 +111,18 @@ extension GameVision on GameEngine {
       tapGameBack: tapGameBack,
       tapSavedAccountsArrow: tapSavedAccountsArrow,
       muteEstateNotice: muteEstateNotice,
+      recoverEstateVisually: recoverEstateVisually,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
     );
   }
 
   Future<bool> tapEstateAvatar() async {
+    final bytes = await capture();
+    final exitMatch = bytes == null ? null : await _estateExit(bytes);
+    if (exitMatch != null) {
+      final width = exitMatch.x / 0.923;
+      return gameGesture(0.095 * width, exitMatch.y + 0.12 * width);
+    }
     if (await tapImage(
       'assets/game_vision/profile_avatar.png',
       referenceScreenWidth: 720,
@@ -134,6 +141,57 @@ extension GameVision on GameEngine {
     }
     // The avatar sits on the left beneath the same header as Xuất Phủ.
     return gameGesture(0.095 * exit.right, exit.y + 0.12 * exit.right);
+  }
+
+  Future<ImageMatch?> _findEstateImage(
+    Uint8List bytes, String asset, Rect region,
+  ) async {
+    final template = await rootBundle.load('assets/game_vision/$asset.png');
+    return GameImageMatcher.find(
+      bytes,
+      template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
+      referenceScreenWidth: 720,
+      searchRegion: region,
+      threshold: 0.90,
+      minimumSeparation: 0.012,
+    );
+  }
+
+  Future<ImageMatch?> _estateExit(Uint8List bytes) async {
+    final exit = await _findEstateImage(
+      bytes, 'estate_exit', const Rect.fromLTRB(0.80, 0.05, 1, 0.12),
+    );
+    if (exit == null) return null;
+    final tab = await _findEstateImage(
+      bytes, 'estate_tab', const Rect.fromLTRB(0.13, 0.92, 0.34, 1),
+    );
+    return tab == null ? null : exit;
+  }
+
+  Future<bool> recoverEstateVisually() async {
+    for (var attempt = 0; attempt < 4 && !cancelled; attempt++) {
+      final bytes = await capture();
+      if (bytes == null) return false;
+      final title = await _findEstateImage(
+        bytes, 'estate_notice_title', const Rect.fromLTRB(0.32, 0.15, 0.67, 0.23),
+      );
+      if (title == null) return await _estateExit(bytes) != null;
+      final close = await _findEstateImage(
+        bytes, 'estate_notice_close', const Rect.fromLTRB(0.84, 0.19, 1, 0.29),
+      );
+      loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được nút đóng.';
+      if (close == null) return false;
+      final frame = img.decodeImage(bytes);
+      if (frame == null) return false;
+      loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được ô Hôm nay không nhắc lại.';
+      if (!await _ensureChecked(
+        frame.width * 0.60, frame.height * 0.864, frame.width * 0.035,
+      )) return false;
+      loginIssue = 'Đã tích ô nhưng chưa đóng được hộp Thông Báo.';
+      if (!await gameGesture(close.x, close.y)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+    }
+    return false;
   }
 
   Future<bool> tapVerifiedVisualSubmit(GameText username) async {
