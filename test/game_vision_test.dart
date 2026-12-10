@@ -18,6 +18,42 @@ class _NoEntryOcrEngine extends GameEngine {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Scrolls an open saved-account list with a single recognized timestamp', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var swiped = false;
+    var selected = false;
+    Map<String, Object> label(String text, int left, int right, int y) => {
+      'text': text, 'left': left, 'right': right,
+      'top': y - 10, 'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return [
+          label('Đăng nhập tài khoản game', 115, 457, 426),
+          label(swiped ? 'test-profile' : 'another', 108, 230, 725),
+          label('Thời gian đăng nhập 1 giờ trước', 108, 390, 757),
+        ];
+      }
+      expect(call.method, 'gameGesture');
+      if (!swiped) {
+        expect(call.arguments['x'], closeTo(212, 2));
+        expect(call.arguments['y'], closeTo(838, 2));
+        expect(call.arguments['endY'], closeTo(649, 2));
+        swiped = true;
+      } else {
+        expect(call.arguments['endY'], isNull);
+        selected = true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().selectSavedAccount(
+      const AccountProfile(username: 'test-profile', server: 1),
+    ), isTrue);
+    expect(selected, isTrue);
+  });
+
   test('Locates the estate avatar from two fixed controls without OCR', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

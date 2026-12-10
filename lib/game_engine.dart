@@ -1378,6 +1378,23 @@ class GameEngine {
       if (times.length >= 2 && times.last.y - times.first.y >= times.first.height) {
         swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
       }
+      if (swipe == null && times.length == 1) {
+        final title = screen.where((item) =>
+            normalize(item.text) == 'đăng nhập tài khoản game').singleOrNull;
+        if (title != null) {
+          // Anchor the scroll inside the account list, left of the delete icons.
+          final start = title.y + 1.44 * title.x;
+          final end = title.y + 0.78 * title.x;
+          final timestamp = times.single;
+          final x = title.x * 0.74;
+          final timeLeft = 2 * timestamp.x - timestamp.right;
+          if (timestamp.y >= end - 2.5 * timestamp.height &&
+              timestamp.y <= start + 2 * timestamp.height &&
+              x > timeLeft && x < 1.2 * title.x) {
+            swipe = (x: x, top: end, bottom: start);
+          }
+        }
+      }
       if (swipe == null) {
         loginIssue = 'Chưa xác định được vùng cuộn của danh sách tài khoản.';
         return false;

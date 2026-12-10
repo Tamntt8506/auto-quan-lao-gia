@@ -161,28 +161,71 @@ extension GameVision on GameEngine {
     final exit = await _findEstateImage(
       bytes, 'estate_exit', const Rect.fromLTRB(0.80, 0.05, 1, 0.12),
     );
-    if (exit == null) return null;
-    final tab = await _findEstateImage(
+    if (exit != null && await _findEstateImage(
       bytes, 'estate_tab', const Rect.fromLTRB(0.13, 0.92, 0.34, 1),
-    );
-    return tab == null ? null : exit;
+    ) != null) return exit;
+    final screen = img.decodeImage(bytes);
+    if (screen == null || !_hasEstateColors(screen)) return null;
+    return ImageMatch(screen.width * 0.923, screen.height * 0.085, 1);
+  }
+
+  img.Pixel _at(img.Image screen, double x, double y) =>
+      screen.getPixel((x * screen.width).floor(), (y * screen.height).floor());
+
+  bool _hasEstateColors(img.Image screen) {
+    final gold = [0.88, 0.90, 0.94, 0.97].where((x) {
+      final p = _at(screen, x, 0.078);
+      return p.r > 145 && p.r - p.g > 15 && p.g - p.b > 35;
+    }).length;
+    final sky = [0.23, 0.35, 0.45, 0.55, 0.65, 0.75].where((x) {
+      final p = _at(screen, x, 0.34);
+      return p.b > 185 && p.b - p.r > 25 && p.g > 145;
+    }).length;
+    final estateTab = [0.165, 0.18, 0.235, 0.285].where((x) {
+      final p = _at(screen, x, 0.95);
+      return p.r > 65 && p.r - p.g > 26 && p.r - p.b > 26;
+    }).length;
+    return gold >= 3 && sky >= 4 && estateTab >= 3;
+  }
+
+  bool _hasNoticeColors(img.Image screen) {
+    bool cream(img.Pixel p) => p.r > 185 && p.g > 145 &&
+        p.r > p.b && p.g - p.b > 20;
+    final banner = [0.36, 0.40, 0.61, 0.63].where(
+      (x) => cream(_at(screen, x, 0.192)),
+    ).length;
+    final diamond = [0.90, 0.92, 0.94].where(
+      (x) => cream(_at(screen, x, 0.225)),
+    ).length;
+    final cross = _at(screen, 0.93, 0.234);
+    final panel = [0.06, 0.94].every((x) {
+      final p = _at(screen, x, 0.75);
+      return p.r - p.g > 25 && p.r - p.b > 20 && p.r < 155;
+    });
+    return banner >= 3 && diamond >= 2 && panel &&
+        cross.r - cross.g > 45 && cross.r - cross.b > 55;
   }
 
   Future<bool> recoverEstateVisually() async {
     for (var attempt = 0; attempt < 4 && !cancelled; attempt++) {
       final bytes = await capture();
       if (bytes == null) return false;
+      final frame = img.decodeImage(bytes);
+      if (frame == null) return false;
+      final noticeByColor = _hasNoticeColors(frame);
       final title = await _findEstateImage(
         bytes, 'estate_notice_title', const Rect.fromLTRB(0.32, 0.15, 0.67, 0.23),
       );
-      if (title == null) return await _estateExit(bytes) != null;
+      if (title == null && !noticeByColor) {
+        return await _estateExit(bytes) != null;
+      }
       final close = await _findEstateImage(
         bytes, 'estate_notice_close', const Rect.fromLTRB(0.84, 0.19, 1, 0.29),
-      );
+      ) ?? (noticeByColor
+          ? ImageMatch(frame.width * 0.925, frame.height * 0.234, 1)
+          : null);
       loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được nút đóng.';
       if (close == null) return false;
-      final frame = img.decodeImage(bytes);
-      if (frame == null) return false;
       loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được ô Hôm nay không nhắc lại.';
       if (!await _ensureChecked(
         frame.width * 0.60, frame.height * 0.864, frame.width * 0.035,
