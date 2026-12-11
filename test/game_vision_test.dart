@@ -12,11 +12,38 @@ class _NoEntryOcrEngine extends GameEngine {
     required Future<bool> Function() tapRecognizedAvatar,
     Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function()? recoverEstateVisually,
+    Future<bool> Function()? tapEntryAccountSwitchVisually,
   }) async => [];
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Finds the entry account switch from the layout when OCR misses it', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final screen = img.Image(width: 572, height: 1280);
+    img.fillRect(screen, x1: 200, y1: 851, x2: 380, y2: 892,
+        color: img.ColorRgb8(214, 186, 140));
+    img.fillRect(screen, x1: 194, y1: 931, x2: 378, y2: 972,
+        color: img.ColorRgb8(104, 58, 24));
+    final gold = img.ColorRgb8(231, 187, 63);
+    img.fillRect(screen, x1: 6, y1: 1090, x2: 116, y2: 1103, color: gold);
+    var taps = 0;
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return img.encodePng(screen);
+      expect(call.method, 'gameGesture');
+      expect(call.arguments['x'], closeTo(60, 2));
+      expect(call.arguments['y'], closeTo(1097, 2));
+      taps++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+    expect(await GameEngine().tapEntryAccountSwitchVisually(), isFalse);
+    img.fillRect(screen, x1: 455, y1: 1090, x2: 568, y2: 1103, color: gold);
+    expect(await GameEngine().tapEntryAccountSwitchVisually(), isTrue);
+    expect(taps, 1);
+  });
 
   test('Scrolls an open saved-account list with a single recognized timestamp', () async {
     final messenger =

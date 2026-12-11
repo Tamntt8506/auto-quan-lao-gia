@@ -80,6 +80,7 @@ class GameEngine {
     required Future<bool> Function() tapRecognizedAvatar,
     Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function()? recoverEstateVisually,
+    Future<bool> Function()? tapEntryAccountSwitchVisually,
   }) async {
     var screen = await _waitForScreen((items) =>
         _isAccountPicker(items) ||
@@ -91,11 +92,21 @@ class GameEngine {
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _isEstateHome(items));
     var estateConfirmed = false;
+    Future<List<GameText>> waitAfterSwitch() => _waitForAccountScreen(
+      'Sau khi bấm Đổi tài khoản, chờ hộp chọn phương thức hoặc biểu mẫu đăng nhập',
+      (items) => _isAccountPicker(items) || _isAccountForm(items) ||
+          _isSavedAccountList(items),
+    );
     if (_isEstateNotice(screen)) {
       screen = await _waitForEstate(initial: screen, muteNotice: muteEstateNotice);
     }
     if (screen.isEmpty && recoverEstateVisually != null && !cancelled) {
       estateConfirmed = await recoverEstateVisually();
+    }
+    if (screen.isEmpty && !estateConfirmed && !cancelled &&
+        tapEntryAccountSwitchVisually != null &&
+        await tapEntryAccountSwitchVisually()) {
+      return waitAfterSwitch();
     }
     if (screen.isEmpty && !estateConfirmed) return [];
     if (_isAccountPicker(screen) || _isAccountForm(screen) ||
@@ -122,15 +133,14 @@ class GameEngine {
 
     final accountSwitch = _accountSwitchOnEntry(screen);
     loginIssue = 'Không bấm được Đổi tài khoản.';
-    if (accountSwitch == null ||
-        !await gameGesture(accountSwitch.x, accountSwitch.y)) {
+    final switched = accountSwitch == null
+        ? tapEntryAccountSwitchVisually != null &&
+            await tapEntryAccountSwitchVisually()
+        : await gameGesture(accountSwitch.x, accountSwitch.y);
+    if (!switched) {
       return [];
     }
-    return _waitForAccountScreen(
-      'Sau khi bấm Đổi tài khoản, chờ hộp chọn phương thức hoặc biểu mẫu đăng nhập',
-      (items) => _isAccountPicker(items) || _isAccountForm(items) ||
-          _isSavedAccountList(items),
-    );
+    return waitAfterSwitch();
   }
 
   bool _hasLoginProvider(List<GameText> screen, String provider) =>
@@ -248,6 +258,7 @@ class GameEngine {
     required Future<bool> Function(List<GameText>) tapSavedAccountsArrow,
     Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function()? recoverEstateVisually,
+    Future<bool> Function()? tapEntryAccountSwitchVisually,
     Future<bool> Function(GameText)? tapVerifiedVisualSubmit,
     required Future<bool> Function() closePlayerSettings,
     required Future<bool> Function() tapGameBack,
@@ -257,6 +268,7 @@ class GameEngine {
       tapRecognizedAvatar: tapAvatar,
       muteEstateNotice: muteEstateNotice,
       recoverEstateVisually: recoverEstateVisually,
+      tapEntryAccountSwitchVisually: tapEntryAccountSwitchVisually,
     );
     if (cancelled || (form.isEmpty && loginIssue == _estateAvatarIssue)) {
       return _uncertainOutcome;

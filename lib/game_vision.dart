@@ -112,8 +112,40 @@ extension GameVision on GameEngine {
       tapSavedAccountsArrow: tapSavedAccountsArrow,
       muteEstateNotice: muteEstateNotice,
       recoverEstateVisually: recoverEstateVisually,
+      tapEntryAccountSwitchVisually: tapEntryAccountSwitchVisually,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
     );
+  }
+
+  Future<bool> tapEntryAccountSwitchVisually() async {
+    final bytes = await capture();
+    final screen = bytes == null ? null : img.decodeImage(bytes);
+    if (screen == null || cancelled) return false;
+    double share(Rect region, bool Function(img.Pixel) matches) {
+      var count = 0;
+      const samples = 16;
+      for (var row = 0; row < samples; row++) {
+        for (var col = 0; col < samples; col++) {
+          final x = region.left + region.width * (col + 0.5) / samples;
+          final y = region.top + region.height * (row + 0.5) / samples;
+          if (matches(_at(screen, x, y))) count++;
+        }
+      }
+      return count / (samples * samples);
+    }
+    bool cream(img.Pixel p) => p.r > 160 && p.g > 130 &&
+        p.r >= p.g && p.g > p.b + 12;
+    bool gold(img.Pixel p) => p.r > 170 && p.g > 105 &&
+        p.r > p.b + 55 && p.g > p.b + 25;
+    bool brown(img.Pixel p) => p.r < 155 && p.g < 100 &&
+        p.r > p.g + 12 && p.g > p.b + 5;
+    final serverBar = share(const Rect.fromLTRB(0.35, 0.665, 0.665, 0.697), cream);
+    final enter = share(const Rect.fromLTRB(0.34, 0.728, 0.66, 0.759), brown);
+    final switchLink = share(const Rect.fromLTRB(0.012, 0.846, 0.205, 0.868), gold);
+    final supportLink = share(const Rect.fromLTRB(0.795, 0.846, 0.992, 0.868), gold);
+    if (serverBar < 0.55 || enter < 0.42 ||
+        switchLink < 0.14 || supportLink < 0.14) return false;
+    return gameGesture(screen.width * 0.105, screen.height * 0.857);
   }
 
   Future<bool> tapEstateAvatar() async {
