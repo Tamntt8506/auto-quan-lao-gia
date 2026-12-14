@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'account_profile.dart';
 import 'auto_scheduler.dart';
+import 'companion_tools.dart';
 
 /// Implement this interface with an authenticated transport before enabling remote commands.
 abstract class RemoteTransport {
@@ -28,7 +29,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
   String? mode;
   bool loaded = false;
   int tab = 0;
-  final tasks = <String>['Phủ trạch','Binh khố','Hoàng cung','Lưu đày','Thông thương','Nhà lao','Thăm hỏi','Tàng Kinh Các','Thảo phạt'];
+  final tasks = <String>['Phủ trạch','Binh khố','Hoàng cung','Lưu đày','Thông thương','Nhà lao','Thăm hỏi','Tàng Kinh Các','Thảo phạt','Bảng xếp hạng','Hòm thư'];
   List<AccountProfile> profiles = [];
   AutoScheduler? scheduler;
   bool loadingProgress = false;
@@ -163,8 +164,8 @@ class _AutoModeShellState extends State<AutoModeShell> {
       panel(ListTile(leading: const Icon(Icons.phone_android), title: const Text('CHẾ ĐỘ ĐIỀU KHIỂN'), subtitle: const Text('Quản lý thiết bị từ xa'), onTap: () => choose('remote'))),
     ])))) : Scaffold(
       appBar: AppBar(title: Text(mode == 'executor' ? 'AUTO QUAN • Thực thi' : 'AUTO QUAN • Remote')),
-      body: mode == 'executor' ? IndexedStack(index: tab, children: [widget.executor, localProgress(), settings()]) : tab == 3 ? settings() : remote(),
-      bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) {setState(() => tab = i); if (mode == 'executor' && i == 1) refreshLocal();}, destinations: mode == 'executor' ? const [NavigationDestination(icon: Icon(Icons.smart_toy), label: 'Thực thi'), NavigationDestination(icon: Icon(Icons.list_alt), label: 'Tiến độ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')] : const [NavigationDestination(icon: Icon(Icons.dashboard), label: 'Tổng quan'), NavigationDestination(icon: Icon(Icons.monitor), label: 'Thiết bị'), NavigationDestination(icon: Icon(Icons.people), label: 'Hồ sơ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')]),
+      body: mode == 'executor' ? IndexedStack(index: tab, children: [widget.executor, const CompanionToolsPage(), localProgress(), settings()]) : tab == 3 ? settings() : remote(),
+      bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) {setState(() => tab = i); if (mode == 'executor' && i == 2) refreshLocal();}, destinations: mode == 'executor' ? const [NavigationDestination(icon: Icon(Icons.smart_toy), label: 'Thực thi'), NavigationDestination(icon: Icon(Icons.calculate), label: 'Trợ lý'), NavigationDestination(icon: Icon(Icons.list_alt), label: 'Tiến độ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')] : const [NavigationDestination(icon: Icon(Icons.dashboard), label: 'Tổng quan'), NavigationDestination(icon: Icon(Icons.monitor), label: 'Thiết bị'), NavigationDestination(icon: Icon(Icons.people), label: 'Hồ sơ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')]),
     ));
   }
 }

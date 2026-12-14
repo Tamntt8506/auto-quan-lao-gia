@@ -15,6 +15,8 @@ class AutoScheduler {
     'Lưu đày': 1,
     'Nhà lao': null,
     'Tàng Kinh Các': 1,
+    'Bảng xếp hạng': 3,
+    'Hòm thư': 1,
   };
   final _dailyProgress = <String, ({String day, int count, bool exhausted})>{};
   final Map<String, int> blockedUntil = {};

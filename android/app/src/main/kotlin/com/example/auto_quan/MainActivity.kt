@@ -1,6 +1,10 @@
 package com.example.auto_quan
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -9,14 +13,25 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
 
     private val CHANNEL = "auto_quan/accessibility"
+    private var methodChannel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+        methodChannel = channel
+
+        FloatingOverlayService.commandListener = { command ->
+            mainHandler.post {
+                methodChannel?.invokeMethod("onOverlayCommand", command)
+            }
+        }
+
+        channel.setMethodCallHandler { call, result ->
 
             when (call.method) {
 
@@ -61,11 +76,13 @@ class MainActivity : FlutterActivity() {
                     val y = call.argument<Number>("y")?.toFloat()
                     val endX = call.argument<Number>("endX")?.toFloat() ?: x
                     val endY = call.argument<Number>("endY")?.toFloat() ?: y
+                    val durationMs = call.argument<Number>("durationMs")?.toLong()
+                    val holdAtEnd = call.argument<Boolean>("holdAtEnd") ?: false
 
                     if (service == null || x == null || y == null || endX == null || endY == null) {
                         result.success(false)
                     } else {
-                        service.gameGesture(x, y, endX, endY) { completed ->
+                        service.gameGesture(x, y, endX, endY, durationMs, holdAtEnd) { completed ->
                             result.success(completed)
                         }
                     }
@@ -181,8 +198,67 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "canDrawOverlays" -> {
+                    result.success(FloatingOverlayService.canDraw(this))
+                }
+
+                "openOverlaySettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }
+                    result.success(true)
+                }
+
+                "isOverlayVisible" -> {
+                    result.success(FloatingOverlayService.isRunning)
+                }
+
+                "showOverlay" -> {
+                    if (!FloatingOverlayService.canDraw(this)) {
+                        result.success(false)
+                    } else {
+                        val intent = Intent(this, FloatingOverlayService::class.java).apply {
+                            action = FloatingOverlayService.ACTION_SHOW
+                        }
+                        startService(intent)
+                        result.success(true)
+                    }
+                }
+
+                "hideOverlay" -> {
+                    val intent = Intent(this, FloatingOverlayService::class.java).apply {
+                        action = FloatingOverlayService.ACTION_HIDE
+                    }
+                    startService(intent)
+                    result.success(true)
+                }
+
+                "updateOverlayStatus" -> {
+                    val status = call.argument<String>("status") ?: "Sẵn sàng"
+                    val running = call.argument<Boolean>("running") ?: false
+                    if (FloatingOverlayService.isRunning) {
+                        val intent = Intent(this, FloatingOverlayService::class.java).apply {
+                            action = FloatingOverlayService.ACTION_UPDATE_STATUS
+                            putExtra(FloatingOverlayService.EXTRA_STATUS, status)
+                            putExtra(FloatingOverlayService.EXTRA_RUNNING, running)
+                        }
+                        startService(intent)
+                    }
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onDestroy() {
+        FloatingOverlayService.commandListener = null
+        methodChannel = null
+        super.onDestroy()
     }
 }

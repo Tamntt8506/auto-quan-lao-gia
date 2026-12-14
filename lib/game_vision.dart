@@ -150,12 +150,14 @@ extension GameVision on GameEngine {
 
   Future<bool> tapEstateAvatar() async {
     final bytes = await capture();
-    final exitMatch = bytes == null ? null : await _estateExit(bytes);
+    final screen = bytes == null ? null : img.decodeImage(bytes);
+    final exitMatch = screen == null ? null : await _estateExit(screen);
     if (exitMatch != null) {
       final width = exitMatch.x / 0.923;
       return gameGesture(0.095 * width, exitMatch.y + 0.12 * width);
     }
-    if (await tapImage(
+    if (screen != null && await tapImageInScreen(
+      screen,
       'assets/game_vision/profile_avatar.png',
       referenceScreenWidth: 720,
       searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
@@ -175,13 +177,29 @@ extension GameVision on GameEngine {
     return gameGesture(0.095 * exit.right, exit.y + 0.12 * exit.right);
   }
 
-  Future<ImageMatch?> _findEstateImage(
-    Uint8List bytes, String asset, Rect region,
-  ) async {
-    final template = await rootBundle.load('assets/game_vision/$asset.png');
-    return GameImageMatcher.find(
-      bytes,
+  static final Map<String, img.Image> _templateCache = {};
+
+  Future<img.Image?> _loadTemplate(String assetPath) async {
+    final cached = _templateCache[assetPath];
+    if (cached != null) return cached;
+    final template = await rootBundle.load(assetPath);
+    final decoded = img.decodeImage(
       template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
+    );
+    if (decoded != null) {
+      _templateCache[assetPath] = decoded;
+    }
+    return decoded;
+  }
+
+  Future<ImageMatch?> _findEstateImage(
+    img.Image screen, String asset, Rect region,
+  ) async {
+    final template = await _loadTemplate('assets/game_vision/$asset.png');
+    if (template == null) return null;
+    return GameImageMatcher.findInImage(
+      screen,
+      template,
       referenceScreenWidth: 720,
       searchRegion: region,
       threshold: 0.90,
@@ -189,15 +207,14 @@ extension GameVision on GameEngine {
     );
   }
 
-  Future<ImageMatch?> _estateExit(Uint8List bytes) async {
+  Future<ImageMatch?> _estateExit(img.Image screen) async {
     final exit = await _findEstateImage(
-      bytes, 'estate_exit', const Rect.fromLTRB(0.80, 0.05, 1, 0.12),
+      screen, 'estate_exit', const Rect.fromLTRB(0.80, 0.05, 1, 0.12),
     );
     if (exit != null && await _findEstateImage(
-      bytes, 'estate_tab', const Rect.fromLTRB(0.13, 0.92, 0.34, 1),
+      screen, 'estate_tab', const Rect.fromLTRB(0.13, 0.92, 0.34, 1),
     ) != null) return exit;
-    final screen = img.decodeImage(bytes);
-    if (screen == null || !_hasEstateColors(screen)) return null;
+    if (!_hasEstateColors(screen)) return null;
     return ImageMatch(screen.width * 0.923, screen.height * 0.085, 1);
   }
 
@@ -246,13 +263,13 @@ extension GameVision on GameEngine {
       if (frame == null) return false;
       final noticeByColor = _hasNoticeColors(frame);
       final title = await _findEstateImage(
-        bytes, 'estate_notice_title', const Rect.fromLTRB(0.32, 0.15, 0.67, 0.23),
+        frame, 'estate_notice_title', const Rect.fromLTRB(0.32, 0.15, 0.67, 0.23),
       );
       if (title == null && !noticeByColor) {
-        return await _estateExit(bytes) != null;
+        return await _estateExit(frame) != null;
       }
       final close = await _findEstateImage(
-        bytes, 'estate_notice_close', const Rect.fromLTRB(0.84, 0.19, 1, 0.29),
+        frame, 'estate_notice_close', const Rect.fromLTRB(0.84, 0.19, 1, 0.29),
       ) ?? (noticeByColor
           ? ImageMatch(frame.width * 0.925, frame.height * 0.234, 1)
           : null);
@@ -301,27 +318,28 @@ extension GameVision on GameEngine {
         (recovery.x <= title.x || recovery.y <= title.y)) {
       return false;
     }
-    final template = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
+    final template = await _loadTemplate('assets/game_vision/saved_accounts_arrow.png');
     final previousIssue = loginIssue;
     if (recovery == null) {
       loginIssue = '${previousIssue ?? ''} Không lấy được ảnh để kiểm tra mũi tên.';
     }
     final bytes = await capture();
-    if (bytes == null || cancelled) return false;
+    final screen = bytes == null ? null : img.decodeImage(bytes);
+    if (screen == null || cancelled) return false;
 
-    final arrow = GameImageMatcher.find(
-      bytes,
-      template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
-      referenceScreenWidth: 720,
-      searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
-      minimumSeparation: 0.015,
-    );
+    final arrow = template == null
+        ? null
+        : GameImageMatcher.findInImage(
+            screen,
+            template,
+            referenceScreenWidth: 720,
+            searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
+            minimumSeparation: 0.015,
+          );
     if (recovery == null) {
       // Confirm the form layout on the same frame as the arrow, even if OCR
       // missed both labels. The cyan submit button is well below the arrow.
-      final screen = img.decodeImage(bytes);
       loginIssue = '${previousIssue ?? ''} Ảnh chụp không khớp mẫu mũi tên.';
-      if (screen == null) return false;
       final target = arrow == null
           ? _findLoginFormArrow(screen)
           : (x: arrow.x, y: arrow.y);
@@ -385,13 +403,15 @@ extension GameVision on GameEngine {
   }
 
   Future<bool?> exileReadyBadge() async {
-    final template = await rootBundle.load('assets/game_vision/exile_ready.png');
+    final template = await _loadTemplate('assets/game_vision/exile_ready.png');
+    if (template == null) return null;
     await Future<void>.delayed(const Duration(milliseconds: 400));
-    final screen = await capture();
+    final bytes = await capture();
+    final screen = bytes == null ? null : img.decodeImage(bytes);
     if (screen == null || cancelled) return null;
-    return GameImageMatcher.find(
+    return GameImageMatcher.findInImage(
       screen,
-      template.buffer.asUint8List(template.offsetInBytes, template.lengthInBytes),
+      template,
       referenceScreenWidth: 720,
       searchRegion: const Rect.fromLTRB(0.90, 0.72, 0.98, 0.77),
       minimumSeparation: 0.015,
@@ -450,6 +470,29 @@ extension GameVision on GameEngine {
     searchRegion: const Rect.fromLTRB(0.80, 0.04, 1, 0.12),
   );
 
+  Future<bool> tapImageInScreen(
+    img.Image screen,
+    String asset, {
+    int? referenceScreenWidth,
+    Rect? searchRegion,
+    double minimumSeparation = 0.03,
+  }) async {
+    if (cancelled) return false;
+    final template = await _loadTemplate(asset);
+    if (template == null || cancelled) return false;
+
+    final match = GameImageMatcher.findInImage(
+      screen,
+      template,
+      referenceScreenWidth: referenceScreenWidth,
+      searchRegion: searchRegion,
+      minimumSeparation: minimumSeparation,
+    );
+
+    if (match == null || cancelled) return false;
+    return gameGesture(match.x, match.y);
+  }
+
   Future<bool> tapImage(
     String asset, {
     int? referenceScreenWidth,
@@ -458,17 +501,15 @@ extension GameVision on GameEngine {
   }) async {
     if (cancelled) return false;
 
-    final template = await rootBundle.load(asset);
-    final screen = await capture();
+    final template = await _loadTemplate(asset);
+    final bytes = await capture();
+    final screen = bytes == null ? null : img.decodeImage(bytes);
 
-    if (screen == null || cancelled) return false;
+    if (template == null || screen == null || cancelled) return false;
 
-    final match = GameImageMatcher.find(
+    final match = GameImageMatcher.findInImage(
       screen,
-      template.buffer.asUint8List(
-        template.offsetInBytes,
-        template.lengthInBytes,
-      ),
+      template,
       referenceScreenWidth: referenceScreenWidth,
       searchRegion: searchRegion,
       minimumSeparation: minimumSeparation,

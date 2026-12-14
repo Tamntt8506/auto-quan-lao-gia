@@ -45,9 +45,25 @@ class _HomePageState extends State<HomePage>
       MethodChannel('auto_quan/accessibility');
 
   bool accessibilityEnabled = false;
+  bool canDrawOverlays = false;
+  bool overlayVisible = false;
 
   final scheduler = AutoScheduler();
   final gameEngine = GameEngine();
+
+  Future<void> _syncOverlayStatus() async {
+    final text = _autoBusy
+        ? (scheduler.activeTask != null
+            ? 'Đang chạy: ${scheduler.activeTask}'
+            : 'Đang đăng nhập...')
+        : (_autoMessage ?? 'Sẵn sàng');
+    try {
+      await channel.invokeMethod('updateOverlayStatus', {
+        'status': text,
+        'running': _autoBusy,
+      });
+    } catch (_) {}
+  }
 
   Future<void> loadProgress() async {
     await scheduler.load();
@@ -57,6 +73,7 @@ class _HomePageState extends State<HomePage>
   void stopAuto() {
     gameEngine.stop();
     scheduler.stop();
+    _syncOverlayStatus();
     if (mounted) setState(() {});
   }
 
@@ -74,7 +91,19 @@ class _HomePageState extends State<HomePage>
       setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
       return;
     }
-    const supported = {'Phủ trạch', 'Binh khố', 'Hoàng cung', 'Lưu đày', 'Nhà lao', 'Thăm hỏi', 'Tàng Kinh Các', 'Thảo phạt', 'Thông thương'};
+    const supported = {
+      'Phủ trạch',
+      'Binh khố',
+      'Hoàng cung',
+      'Lưu đày',
+      'Nhà lao',
+      'Thăm hỏi',
+      'Tàng Kinh Các',
+      'Thảo phạt',
+      'Thông thương',
+      'Bảng xếp hạng',
+      'Hòm thư',
+    };
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
       return;
@@ -94,6 +123,7 @@ class _HomePageState extends State<HomePage>
       _autoBusy = true;
       _autoMessage = null;
     });
+    _syncOverlayStatus();
     gameEngine.reset();
     try {
       await scheduler.load();
@@ -154,9 +184,16 @@ class _HomePageState extends State<HomePage>
           'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
             tapGameBack: gameEngine.tapGameBack,
           ),
+          'Bảng xếp hạng' => gameEngine.collectRankingWorship(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Hòm thư' => gameEngine.collectDailyMail(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
           _ => throw StateError('Unsupported task: $task'),
         },
         onUpdate: () {
+          _syncOverlayStatus();
           if (mounted) setState(() {});
         },
       );
@@ -169,6 +206,7 @@ class _HomePageState extends State<HomePage>
       }
     } finally {
       if (mounted) setState(() => _autoBusy = false);
+      _syncOverlayStatus();
     }
   }
 
@@ -335,6 +373,8 @@ class _HomePageState extends State<HomePage>
     'Thăm hỏi': true,
     'Tàng Kinh Các': true,
     'Thảo phạt': true,
+    'Bảng xếp hạng': false,
+    'Hòm thư': false,
   };
 
   final _attemptInputs = {
@@ -394,14 +434,26 @@ class _HomePageState extends State<HomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'onOverlayCommand') {
+        final cmd = call.arguments as String?;
+        if (cmd == 'start') {
+          await _startAuto();
+        } else if (cmd == 'stop') {
+          stopAuto();
+        }
+      }
+    });
     loadProfiles();
     _loadAttemptLimits();
     loadProgress();
     checkAccessibility();
+    checkOverlay();
   }
 
   @override
   void dispose() {
+    channel.setMethodCallHandler(null);
     gameEngine.stop();
     scheduler.stop();
     for (final controller in _attemptInputs.values) {
@@ -415,6 +467,7 @@ class _HomePageState extends State<HomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       checkAccessibility();
+      checkOverlay();
     }
   }
 
@@ -477,6 +530,51 @@ class _HomePageState extends State<HomePage>
       setState(() {
         accessibilityEnabled = false;
       });
+    }
+  }
+
+  Future<void> checkOverlay() async {
+    try {
+      final allowed = await channel.invokeMethod<bool>('canDrawOverlays') ?? false;
+      final visible = await channel.invokeMethod<bool>('isOverlayVisible') ?? false;
+      if (!mounted) return;
+      setState(() {
+        canDrawOverlays = allowed;
+        overlayVisible = visible;
+      });
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() {
+        canDrawOverlays = false;
+        overlayVisible = false;
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        canDrawOverlays = false;
+        overlayVisible = false;
+      });
+    }
+  }
+
+  Future<void> toggleOverlay() async {
+    try {
+      if (!canDrawOverlays) {
+        await channel.invokeMethod('openOverlaySettings');
+        return;
+      }
+      if (overlayVisible) {
+        await channel.invokeMethod('hideOverlay');
+      } else {
+        await channel.invokeMethod('showOverlay');
+        await _syncOverlayStatus();
+      }
+      await checkOverlay();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lỗi nút nổi: $e')),
+      );
     }
   }
 
@@ -593,6 +691,19 @@ class _HomePageState extends State<HomePage>
                     onPressed: checkAccessibility,
                     child: const Text('Kiểm tra kết nối'),
                   ),
+                  OutlinedButton.icon(
+                    onPressed: toggleOverlay,
+                    icon: Icon(
+                      overlayVisible ? Icons.layers_clear : Icons.layers,
+                    ),
+                    label: Text(
+                      !canDrawOverlays
+                          ? 'CẤP QUYỀN NÚT NỔI TRÊN GAME'
+                          : overlayVisible
+                              ? 'ẨN NÚT NỔI TRÊN GAME'
+                              : 'BẬT NÚT NỔI TRÊN GAME',
+                    ),
+                  ),
                   FilledButton(
                     onPressed: accessibilityEnabled && !_autoBusy ? _startAuto : null,
                     child: const Text('Chạy AUTO'),
@@ -630,6 +741,9 @@ class _HomePageState extends State<HomePage>
                       color: Color(0xFF8B6508),
                     ),
                     title: Text(task.key),
+                    subtitle: (task.key == 'Bảng xếp hạng' || task.key == 'Hòm thư')
+                        ? const Text('Tùy chọn mới (tự động nhận thưởng)')
+                        : null,
                     value: task.value,
                     onChanged: (value) {
                       setState(() => tasks[task.key] = value);

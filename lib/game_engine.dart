@@ -1327,6 +1327,140 @@ class GameEngine {
     return maximum > 0 && current <= maximum ? current : null;
   }
 
+  Future<TaskExecution> collectRankingWorship({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (!await _openCityTask('Bảng xếp hạng')) return uncertain();
+
+    bool isRankingScreen(List<GameText> items) =>
+        _hasLabels(items, ['Bảng xếp hạng']) ||
+        _hasLabels(items, ['Bảng Thế Lực']) ||
+        _hasLabels(items, ['Bảng Ải']) ||
+        _hasLabels(items, ['Bảng Thân Mật']);
+
+    var screen = await _waitForScreen((items) =>
+        isRankingScreen(items) &&
+        items.any((i) {
+          final t = normalize(i.text);
+          return t == 'mộ bái' || t == 'đã mộ bái' || t == 'thỉnh an';
+        }));
+    if (screen.isEmpty) return uncertain();
+
+    final tabNames = ['Bảng Thế Lực', 'Bảng Ải', 'Bảng Thân Mật'];
+    final visitedTabs = <String>{};
+
+    while (!cancelled) {
+      final worship = screen.where((item) {
+        final t = normalize(item.text);
+        return t == 'mộ bái' || t == 'thỉnh an';
+      }).toList();
+      if (worship.length == 1) {
+        final btn = worship.single;
+        if (!await gameGesture(btn.x, btn.y)) return uncertain();
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        final after = await _waitForScreen((items) =>
+            items.any((i) => normalize(i.text) == 'đã mộ bái') ||
+            items.any((i) => normalize(i.text).contains('nguyên bảo')));
+        if (after.isEmpty) return uncertain();
+        if (!after.any((i) => normalize(i.text) == 'đã mộ bái')) {
+          await gameGesture(btn.x, btn.y * 0.45);
+          final settled = await _waitForScreen(
+            (items) => items.any((i) => normalize(i.text) == 'đã mộ bái'),
+          );
+          if (settled.isEmpty) return uncertain();
+          screen = settled;
+        } else {
+          screen = after;
+        }
+        count++;
+      }
+
+      final nextTab = tabNames.firstWhere(
+        (name) =>
+            !visitedTabs.contains(name) && _hasLabels(screen, [name]),
+        orElse: () => '',
+      );
+      if (nextTab.isEmpty) break;
+      visitedTabs.add(nextTab);
+      if (!await tapRecognizedText(screen, nextTab)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      final switched = await _waitForScreen((items) =>
+          isRankingScreen(items) &&
+          items.any((i) {
+            final t = normalize(i.text);
+            return t == 'mộ bái' || t == 'đã mộ bái' || t == 'thỉnh an';
+          }));
+      if (switched.isEmpty) break;
+      screen = switched;
+    }
+
+    if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
+  Future<TaskExecution> collectDailyMail({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+    final home = await _waitForScreen(_isEstateHome);
+    if (home.isEmpty) return uncertain();
+    final mailBtn = home.where((item) {
+      final t = normalize(item.text);
+      return t == 'thư' || t == 'hòm thư';
+    }).toList();
+    if (mailBtn.length != 1 || !await gameGesture(mailBtn.single.x, mailBtn.single.y)) {
+      return uncertain();
+    }
+
+    bool isMailScreen(List<GameText> items) =>
+        _hasLabels(items, ['Thư']) || _hasLabels(items, ['Hòm thư']);
+    final screen = await _waitForScreen((items) =>
+        isMailScreen(items) &&
+        items.any((i) {
+          final t = normalize(i.text);
+          return t == 'nhận nhanh' ||
+              t == 'nhận hết' ||
+              t.contains('chưa có thư') ||
+              t.contains('không có thư');
+        }));
+    if (screen.isEmpty) return uncertain();
+
+    final claimBtns = screen.where((item) {
+      final t = normalize(item.text);
+      return t == 'nhận nhanh' || t == 'nhận hết';
+    }).toList();
+    if (claimBtns.length == 1) {
+      final btn = claimBtns.single;
+      if (!await gameGesture(btn.x, btn.y)) return uncertain();
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+      final done = await _waitForScreen((items) =>
+          isMailScreen(items) &&
+          !items.any((i) {
+            final t = normalize(i.text);
+            return t == 'nhận nhanh' || t == 'nhận hết';
+          }));
+      if (done.isEmpty) return uncertain();
+      count = 1;
+    }
+
+    if (!await tapGameBack() ||
+        (await _waitForScreen(_isEstateHome)).isEmpty) {
+      return uncertain();
+    }
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
   Future<bool> _openCityTask(String task) async {
     var city = await scan();
     if (_hasLabels(city, ['Xuất Phủ', 'Phủ Trạch', 'Kinh Thành'])) {
@@ -1372,11 +1506,14 @@ class GameEngine {
               final gap = time.y - item.y;
               final left = 2 * item.x - item.right;
               final timeLeft = 2 * time.x - time.right;
-              return gap > 0 && gap <= 3 * item.height &&
-                  (timeLeft - left).abs() <= item.height;
+              return gap > 0 && gap <= 3.2 * item.height &&
+                  (timeLeft - left).abs() <= 2.5 * item.height;
             }),
       ).toList();
-      final rows = names.where((item) => item.text.trim() == username).toList();
+      final exactRows = names.where((item) => item.text.trim() == username).toList();
+      final rows = exactRows.isNotEmpty
+          ? exactRows
+          : names.where((item) => normalize(item.text) == normalize(username)).toList();
       if (rows.length == 1) {
         loginIssue = 'Đã thấy đúng tài khoản nhưng chưa xác nhận được thao tác chạm.';
         return gameGesture(rows.single.x, rows.single.y);
@@ -1388,7 +1525,11 @@ class GameEngine {
       // Refresh the swipe lane when OCR sees enough of the list. A partly
       // clipped frame can still confirm the list with a single timestamp.
       if (times.length >= 2 && times.last.y - times.first.y >= times.first.height) {
-        swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
+        // When 3+ rows are visible, keep ~1 row of overlap to avoid skipping an entry.
+        final targetTop = times.length >= 3
+            ? times.first.y + (times.last.y - times.first.y) * 0.35
+            : times.first.y;
+        swipe = (x: times.first.x, top: targetTop, bottom: times.last.y);
       }
       if (swipe == null && times.length == 1) {
         final title = screen.where((item) =>
@@ -1425,12 +1566,17 @@ class GameEngine {
         return false;
       }
       if (!await gameGesture(
-        swipe.x, swipe.bottom, endX: swipe.x, endY: swipe.top,
+        swipe.x,
+        swipe.bottom,
+        endX: swipe.x,
+        endY: swipe.top,
+        durationMs: 650,
+        holdAtEnd: true,
       )) {
         loginIssue = 'Không cuộn được danh sách tài khoản trong game.';
         return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 450));
+      await Future<void>.delayed(const Duration(milliseconds: 550));
     }
     return false;
   }
@@ -1557,6 +1703,8 @@ class GameEngine {
     double y, {
     double? endX,
     double? endY,
+    int? durationMs,
+    bool holdAtEnd = false,
   }) async {
     if (cancelled) return false;
     final completed = await channel.invokeMethod<bool>('gameGesture', {
@@ -1564,6 +1712,8 @@ class GameEngine {
       'y': y,
       'endX': ?endX,
       'endY': ?endY,
+      'durationMs': ?durationMs,
+      if (holdAtEnd) 'holdAtEnd': true,
     }).timeout(const Duration(seconds: 5));
     return !cancelled && completed == true;
   }

@@ -1,6 +1,6 @@
-﻿import 'dart:typed_data';
+﻿import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
-import 'dart:math' as math;
 import 'package:image/image.dart' as img;
 
 class ImageMatch {
@@ -19,8 +19,26 @@ class GameImageMatcher {
   }) {
     final screen = img.decodeImage(screenBytes);
     final source = img.decodeImage(templateBytes);
-
     if (screen == null || source == null) return null;
+
+    return findInImage(
+      screen,
+      source,
+      threshold: threshold,
+      referenceScreenWidth: referenceScreenWidth,
+      searchRegion: searchRegion,
+      minimumSeparation: minimumSeparation,
+    );
+  }
+
+  static ImageMatch? findInImage(
+    img.Image screen,
+    img.Image source, {
+    double threshold = 0.94,
+    int? referenceScreenWidth,
+    Rect? searchRegion,
+    double minimumSeparation = 0.03,
+  }) {
     if (referenceScreenWidth != null && referenceScreenWidth <= 0) {
       return null;
     }
@@ -46,6 +64,8 @@ class GameImageMatcher {
     final minY = (screen.height * region.top).floor().clamp(0, screen.height);
     final maxX = (screen.width * region.right).ceil().clamp(0, screen.width) - w;
     final maxY = (screen.height * region.bottom).ceil().clamp(0, screen.height) - h;
+    if (maxX < minX || maxY < minY) return null;
+
     final searchStep = searchRegion == null ? 2 : 1;
     final step = math.max(1, math.min(w, h) ~/ 12);
     double best = 0;
@@ -70,6 +90,7 @@ class GameImageMatcher {
           }
         }
 
+        if (count == 0) continue;
         final score = 1 - error / (count * 765);
 
         if (score > best) {
