@@ -115,8 +115,8 @@ class FloatingOverlayService : Service() {
         }
 
         val bubble = TextView(this).apply {
-            text = "AQ"
-            textSize = 14f
+            text = "TLQLG"
+            textSize = 11f
             setTextColor(Color.parseColor("#1D1405"))
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -141,7 +141,7 @@ class FloatingOverlayService : Service() {
         }
 
         val title = TextView(this).apply {
-            text = "AUTO QUAN LÃO GIA"
+            text = "TLQLG"
             textSize = 12f
             setTextColor(Color.parseColor("#DDB66B"))
             typeface = android.graphics.Typeface.DEFAULT_BOLD

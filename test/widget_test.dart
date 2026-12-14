@@ -9,7 +9,7 @@ void main() {
     await tester.pumpWidget(const AutoQuanApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('AUTO QUAN LÃO GIA'), findsOneWidget);
+    expect(find.text('TLQLG'), findsOneWidget);
     await tester.tap(find.text('CHẾ ĐỘ THỰC THI'));
     await tester.pumpAndSettle();
 

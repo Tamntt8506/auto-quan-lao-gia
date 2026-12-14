@@ -158,12 +158,12 @@ class _AutoModeShellState extends State<AutoModeShell> {
     final theme = ThemeData(useMaterial3: true, brightness: Brightness.dark, colorSchemeSeed: const Color(0xffDDB66B), scaffoldBackgroundColor: const Color(0xff10141C));
     return Theme(data: theme, child: !loaded ? const Scaffold(body: Center(child: CircularProgressIndicator())) : mode == null ? Scaffold(body: SafeArea(child: Center(child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(24), children: [
       const Icon(Icons.workspace_premium, size: 64, color: Color(0xffDDB66B)),
-      const Text('AUTO QUAN LÃO GIA', textAlign: TextAlign.center, style: TextStyle(fontSize: 24, color: Color(0xffDDB66B))),
+      const Text('TLQLG', textAlign: TextAlign.center, style: TextStyle(fontSize: 24, color: Color(0xffDDB66B))),
       const SizedBox(height: 24),
       panel(ListTile(leading: const Icon(Icons.smart_toy), title: const Text('CHẾ ĐỘ THỰC THI'), subtitle: const Text('Chạy game trên thiết bị này'), onTap: () => choose('executor'))),
       panel(ListTile(leading: const Icon(Icons.phone_android), title: const Text('CHẾ ĐỘ ĐIỀU KHIỂN'), subtitle: const Text('Quản lý thiết bị từ xa'), onTap: () => choose('remote'))),
     ])))) : Scaffold(
-      appBar: AppBar(title: Text(mode == 'executor' ? 'AUTO QUAN • Thực thi' : 'AUTO QUAN • Remote')),
+      appBar: AppBar(title: Text(mode == 'executor' ? 'TLQLG • Thực thi' : 'TLQLG • Remote')),
       body: mode == 'executor' ? IndexedStack(index: tab, children: [widget.executor, const CompanionToolsPage(), localProgress(), settings()]) : tab == 3 ? settings() : remote(),
       bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) {setState(() => tab = i); if (mode == 'executor' && i == 2) refreshLocal();}, destinations: mode == 'executor' ? const [NavigationDestination(icon: Icon(Icons.smart_toy), label: 'Thực thi'), NavigationDestination(icon: Icon(Icons.calculate), label: 'Trợ lý'), NavigationDestination(icon: Icon(Icons.list_alt), label: 'Tiến độ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')] : const [NavigationDestination(icon: Icon(Icons.dashboard), label: 'Tổng quan'), NavigationDestination(icon: Icon(Icons.monitor), label: 'Thiết bị'), NavigationDestination(icon: Icon(Icons.people), label: 'Hồ sơ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')]),
     ));

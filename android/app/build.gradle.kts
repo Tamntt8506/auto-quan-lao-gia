@@ -17,8 +17,8 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.auto_quan"
-        manifestPlaceholders["appLabel"] = "auto_quan"
-        manifestPlaceholders["serviceLabel"] = "AUTO QUAN LAO GIA"
+        manifestPlaceholders["appLabel"] = "TLQLG"
+        manifestPlaceholders["serviceLabel"] = "TLQLG"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -34,8 +34,8 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".test"
-            manifestPlaceholders["appLabel"] = "Auto Quan Lão Gia (Thử nghiệm)"
-            manifestPlaceholders["serviceLabel"] = "Auto Quan Lão Gia (Thử nghiệm)"
+            manifestPlaceholders["appLabel"] = "TLQLG (Thử nghiệm)"
+            manifestPlaceholders["serviceLabel"] = "TLQLG (Thử nghiệm)"
         }
         release {
             // TODO: Add your own signing config for the release build.
