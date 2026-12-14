@@ -4,6 +4,22 @@ import 'account_profile.dart';
 
 enum TaskOutcome { completed, noFreeAttempts, interrupted, duplicateLogin, uncertain }
 
+enum PrisonMode {
+  everyDayFull('every_day_full', '1 ngày 1 lần (đánh hết danh vọng)'),
+  everyTwoDaysFull('every_two_days_full', '2 ngày 1 lần (Ngày 1 nghỉ · Ngày 2 đánh hết)'),
+  cycle5ThenFull('cycle_5_then_full', 'Ngày 1: 5 phạm nhân · Ngày 2: đánh hết'),
+  cycle7ThenFull('cycle_7_then_full', 'Ngày 1: 7 phạm nhân · Ngày 2: đánh hết');
+
+  final String id;
+  final String label;
+  const PrisonMode(this.id, this.label);
+
+  static PrisonMode fromId(String? id) => PrisonMode.values.firstWhere(
+        (m) => m.id == id,
+        orElse: () => PrisonMode.everyDayFull,
+      );
+}
+
 typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
@@ -23,6 +39,9 @@ class AutoScheduler {
   final Map<String, Map<String, int>> confirmedAttempts = {};
   final Map<String, String> interrupted = {};
   final Map<String, Set<String>> noFreeAttempts = {};
+  PrisonMode prisonMode = PrisonMode.everyDayFull;
+  // Per-profile cycle tracking: { 'day1': 'yyyy-MM-dd', 'doneDay': 'yyyy-MM-dd', 'forceDay2': bool }
+  final Map<String, Map<String, dynamic>> prisonCycle = {};
   bool running = false;
   bool _busy = false;
   String? activeProfile;
@@ -57,6 +76,11 @@ class AutoScheduler {
         (key, value) => MapEntry(key as String, Set<String>.from(value as List)),
       ),
     );
+    prisonMode = PrisonMode.fromId(data['prisonMode'] as String?);
+    final rawCycle = (data['prisonCycle'] as Map?) ?? const {};
+    for (final entry in rawCycle.entries) {
+      prisonCycle[entry.key as String] = Map<String, dynamic>.from(entry.value as Map);
+    }
   }
 
   Future<void> save() async {
@@ -71,8 +95,79 @@ class AutoScheduler {
       })),
       'interrupted': interrupted,
       'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
+      'prisonMode': prisonMode.id,
+      'prisonCycle': prisonCycle,
     }));
     if (!ok) throw StateError('Cannot save progress');
+  }
+
+  static String dayString(DateTime dt) {
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  /// Resolves what Nhà lao should do right now for [profile] under [prisonMode].
+  ({bool skip, int? maxPrisoners, int cycleDay}) resolvePrisonPlan(
+    AccountProfile profile, {
+    DateTime? now,
+  }) {
+    if (prisonMode == PrisonMode.everyDayFull) {
+      return (skip: false, maxPrisoners: null, cycleDay: 1);
+    }
+    final today = dayString(now ?? DateTime.now());
+    final id = key(profile);
+    final state = prisonCycle[id];
+    final doneDay = state?['doneDay'] as String?;
+    if (doneDay == today) {
+      return (
+        skip: true,
+        maxPrisoners: null,
+        cycleDay: (state?['lastCycleDay'] as int?) ?? 1,
+      );
+    }
+
+    final forceDay2 = state?['forceDay2'] == true;
+    final day1Date = state?['day1'] as String?;
+    final isDay2 = forceDay2 || (day1Date != null && day1Date != today);
+    if (isDay2) {
+      return (skip: false, maxPrisoners: null, cycleDay: 2);
+    }
+
+    return switch (prisonMode) {
+      PrisonMode.everyDayFull => (skip: false, maxPrisoners: null, cycleDay: 1),
+      PrisonMode.everyTwoDaysFull => (skip: true, maxPrisoners: null, cycleDay: 1),
+      PrisonMode.cycle5ThenFull => (skip: false, maxPrisoners: 5, cycleDay: 1),
+      PrisonMode.cycle7ThenFull => (skip: false, maxPrisoners: 7, cycleDay: 1),
+    };
+  }
+
+  /// Records completion (or Day-1 rest) for [profile] and advances the 2-day cycle.
+  Future<void> recordPrisonCycleStep(
+    AccountProfile profile, {
+    required int cycleDay,
+    DateTime? now,
+  }) async {
+    if (prisonMode == PrisonMode.everyDayFull) return;
+    final today = dayString(now ?? DateTime.now());
+    final id = key(profile);
+    if (cycleDay == 1) {
+      prisonCycle[id] = {
+        'day1': today,
+        'doneDay': today,
+        'lastCycleDay': 1,
+        'forceDay2': false,
+      };
+    } else {
+      prisonCycle[id] = {
+        'day1': null,
+        'doneDay': today,
+        'lastCycleDay': 2,
+        'forceDay2': false,
+      };
+    }
+    await save();
   }
 
   Duration remaining(AccountProfile p) {

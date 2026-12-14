@@ -652,15 +652,23 @@ class GameEngine {
   Future<TaskExecution> runPrison({
     required Future<bool> Function() tapGameBack,
     required Future<bool> Function(GameText label) ensureQuickEducation,
+    int? maxPrisoners,
   }) async {
     var count = 0;
     TaskExecution uncertain() =>
         (outcome: _uncertainOutcome, confirmedAttempts: count);
+    if (maxPrisoners != null && maxPrisoners <= 0) {
+      return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
+    }
     if (!await _openCityTask('Nhà lao')) return uncertain();
 
     var screen = await _waitForScreen((items) =>
         _prisonRenown(items) != null || _isPrisonRenownReminder(items));
     while (!cancelled) {
+      if (maxPrisoners != null && count >= maxPrisoners) {
+        if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+        return (outcome: TaskOutcome.completed, confirmedAttempts: count);
+      }
       if (_isPrisonRenownReminder(screen)) {
         final headers = screen.where((item) => normalize(item.text) == 'nhà lao');
         final reminders = screen.where((item) => normalize(item.text) == 'nhắc nhở');
@@ -737,6 +745,10 @@ class GameEngine {
       if (screen.isEmpty) return uncertain();
       final updated = _prisonRenown(screen);
       if (updated != null && updated < renown) count++;
+      if (maxPrisoners != null && count >= maxPrisoners) {
+        if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+        return (outcome: TaskOutcome.completed, confirmedAttempts: count);
+      }
     }
     return uncertain();
   }
@@ -1455,6 +1467,171 @@ class GameEngine {
         (await _waitForScreen(_isEstateHome)).isEmpty) {
       return uncertain();
     }
+    return (
+      outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+      confirmedAttempts: count,
+    );
+  }
+
+  Future<TaskExecution> runLibraryStudy({
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+
+    var openedFromCity = false;
+    final initial = await _waitForScreen((items) =>
+        _isEstateHome(items) ||
+        _hasLabels(items, ['Về Phủ', 'Kinh Thành', 'Thư Viện']) ||
+        _hasLabels(items, ['Thư Viện']));
+    if (initial.isEmpty) return uncertain();
+
+    if (!_hasLabels(initial, ['Thư Viện']) || _isEstateHome(initial)) {
+      if (_isEstateHome(initial)) {
+        if (!_hasLabels(initial, ['Thư Viện']) ||
+            !await tapRecognizedText(initial, 'Thư Viện')) {
+          return uncertain();
+        }
+      } else {
+        openedFromCity = true;
+        if (!await tapRecognizedText(initial, 'Thư Viện')) return uncertain();
+      }
+    }
+
+    bool isLibraryScreen(List<GameText> items) =>
+        _hasLabels(items, ['Thư Viện']) && !_isEstateHome(items);
+
+    bool isTimer(GameText item) =>
+        RegExp(r'^[0-9]{2}:[0-9]{2}:[0-9]{2}$').hasMatch(normalize(item.text)) ||
+        normalize(item.text).contains('đang học');
+
+    var screen = await _waitForScreen(isLibraryScreen);
+    if (screen.isEmpty) return uncertain();
+    var triedQuick = false;
+
+    for (var step = 0; step < 12 && !cancelled; step++) {
+      final header = screen
+          .where((item) => normalize(item.text) == 'thư viện')
+          .firstOrNull;
+      if (header == null) return uncertain();
+
+      List<GameText> buttonsNamed(Set<String> labels) => screen
+          .where((item) =>
+              item.y > header.y && labels.contains(normalize(item.text)))
+          .toList()
+        ..sort((a, b) => a.y.compareTo(b.y));
+
+      // 1. Claim completed study rewards first.
+      final claimBtns = buttonsNamed({'nhận nhanh', 'hoàn thành', 'nhận'});
+      if (claimBtns.isNotEmpty) {
+        final btn = claimBtns.first;
+        if (!await gameGesture(btn.x, btn.y)) return uncertain();
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        final afterClaim = await _waitForScreen((items) =>
+            isLibraryScreen(items) ||
+            items.any((i) {
+              final t = normalize(i.text);
+              return t.contains('exp') ||
+                  t.contains('kỹ năng') ||
+                  t.contains('thư tịch');
+            }));
+        if (afterClaim.isEmpty) return uncertain();
+        if (!isLibraryScreen(afterClaim) ||
+            afterClaim.any((i) => normalize(i.text).contains('exp'))) {
+          await gameGesture(header.x, header.y + 3 * header.height);
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          screen = await _waitForScreen(isLibraryScreen);
+        } else {
+          screen = afterClaim;
+        }
+        if (screen.isEmpty) return uncertain();
+        triedQuick = false;
+        count++;
+        continue;
+      }
+
+      // 2. Quick-assign retainers if available (works even when empty seats are "+" icons).
+      final quickBtns = buttonsNamed({'học nhanh', 'học tập nhanh'});
+      final seatBtns = buttonsNamed({'chọn môn khách', 'học tập', 'phái', 'phái đi'});
+      if (quickBtns.isNotEmpty && !triedQuick) {
+        triedQuick = true;
+        final beforeTimers = screen.where(isTimer).length;
+        final quick = quickBtns.first;
+        if (!await gameGesture(quick.x, quick.y)) return uncertain();
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        final afterQuick = await _waitForScreen((items) =>
+            isLibraryScreen(items) ||
+            _hasLabels(items, ['Xác nhận', 'Hủy']));
+        if (afterQuick.isEmpty) return uncertain();
+        if (_hasLabels(afterQuick, ['Xác nhận', 'Hủy'])) {
+          if (!await tapRecognizedText(afterQuick, 'Xác nhận')) return uncertain();
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          screen = await _waitForScreen(isLibraryScreen);
+        } else {
+          screen = afterQuick;
+        }
+        if (screen.isEmpty) return uncertain();
+        final afterTimers = screen.where(isTimer).length;
+        if (afterTimers > beforeTimers ||
+            buttonsNamed({'chọn môn khách', 'học tập', 'phái', 'phái đi'}).length <
+                seatBtns.length) {
+          count++;
+          continue;
+        }
+      }
+
+      // 3. Assign an individual empty study slot via retainer picker.
+      if (seatBtns.isNotEmpty) {
+        final seat = seatBtns.first;
+        if (!await gameGesture(seat.x, seat.y)) return uncertain();
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        final picker = await _waitForScreen((items) =>
+            items.any((i) {
+              final t = normalize(i.text);
+              return t == 'chọn môn khách' ||
+                  t == 'học tập' ||
+                  t == 'phái' ||
+                  t == 'chọn' ||
+                  t.contains('không có môn khách') ||
+                  t.contains('đã hết');
+            }) &&
+            !isLibraryScreen(items));
+        if (picker.isEmpty) return uncertain();
+        if (picker.any((i) {
+          final t = normalize(i.text);
+          return t.contains('không có môn khách') || t.contains('đã hết');
+        })) {
+          await tapGameBack();
+          screen = await _waitForScreen(isLibraryScreen);
+          break;
+        }
+        final pickBtn = picker
+            .where((i) {
+              final t = normalize(i.text);
+              return t == 'học tập' || t == 'phái' || t == 'chọn';
+            })
+            .toList()
+          ..sort((a, b) => a.y.compareTo(b.y));
+        if (pickBtn.isEmpty || !await gameGesture(pickBtn.first.x, pickBtn.first.y)) {
+          return uncertain();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        screen = await _waitForScreen(isLibraryScreen);
+        if (screen.isEmpty) return uncertain();
+        count++;
+        continue;
+      }
+
+      // No claimable or empty slots remain (all slots studying or full).
+      break;
+    }
+
+    final returned = openedFromCity
+        ? await _returnFromCityTask(tapGameBack)
+        : (await tapGameBack() && (await _waitForScreen(_isEstateHome)).isNotEmpty);
+    if (!returned) return uncertain();
+
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
       confirmedAttempts: count,

@@ -67,7 +67,9 @@ class _HomePageState extends State<HomePage>
 
   Future<void> loadProgress() async {
     await scheduler.load();
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() => _prisonMode = scheduler.prisonMode);
+    }
   }
 
   void stopAuto() {
@@ -99,6 +101,7 @@ class _HomePageState extends State<HomePage>
       'Nhà lao',
       'Thăm hỏi',
       'Tàng Kinh Các',
+      'Thư viện',
       'Thảo phạt',
       'Thông thương',
       'Bảng xếp hạng',
@@ -169,10 +172,29 @@ class _HomePageState extends State<HomePage>
             hasReadyBadge: gameEngine.exileReadyBadge,
             tapGameBack: gameEngine.tapGameBack,
           ),
-          'Nhà lao' => gameEngine.runPrison(
-            ensureQuickEducation: gameEngine.ensureQuickEducation,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
+          'Nhà lao' => () async {
+            final plan = scheduler.resolvePrisonPlan(profile);
+            if (plan.skip) {
+              await scheduler.recordPrisonCycleStep(
+                profile,
+                cycleDay: plan.cycleDay,
+              );
+              return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
+            }
+            final res = await gameEngine.runPrison(
+              ensureQuickEducation: gameEngine.ensureQuickEducation,
+              tapGameBack: gameEngine.tapGameBack,
+              maxPrisoners: plan.maxPrisoners,
+            );
+            if (res.outcome == TaskOutcome.completed ||
+                res.outcome == TaskOutcome.noFreeAttempts) {
+              await scheduler.recordPrisonCycleStep(
+                profile,
+                cycleDay: plan.cycleDay,
+              );
+            }
+            return res;
+          }(),
           'Thảo phạt' || 'Thông thương' => gameEngine.runQuickResourceTask(
             task: task,
             limit: limit!,
@@ -182,6 +204,9 @@ class _HomePageState extends State<HomePage>
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Thư viện' => gameEngine.runLibraryStudy(
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Bảng xếp hạng' => gameEngine.collectRankingWorship(
@@ -372,6 +397,7 @@ class _HomePageState extends State<HomePage>
     'Nhà lao': true,
     'Thăm hỏi': true,
     'Tàng Kinh Các': true,
+    'Thư viện': true,
     'Thảo phạt': true,
     'Bảng xếp hạng': false,
     'Hòm thư': false,
@@ -382,6 +408,35 @@ class _HomePageState extends State<HomePage>
       task: TextEditingController(),
   };
   SharedPreferences? _attemptPreferences;
+  PrisonMode _prisonMode = PrisonMode.everyDayFull;
+
+  Widget _prisonModeSelector() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: DropdownButtonFormField<PrisonMode>(
+        initialValue: _prisonMode,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'Chế độ đánh Nhà lao',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: [
+          for (final mode in PrisonMode.values)
+            DropdownMenuItem(
+              value: mode,
+              child: Text(mode.label, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (value) async {
+          if (value == null) return;
+          setState(() => _prisonMode = value);
+          scheduler.prisonMode = value;
+          await scheduler.save();
+        },
+      ),
+    );
+  }
 
   Future<void> _loadAttemptLimits() async {
     final preferences = await SharedPreferences.getInstance();
@@ -741,8 +796,10 @@ class _HomePageState extends State<HomePage>
                       color: Color(0xFF8B6508),
                     ),
                     title: Text(task.key),
-                    subtitle: (task.key == 'Bảng xếp hạng' || task.key == 'Hòm thư')
-                        ? const Text('Tùy chọn mới (tự động nhận thưởng)')
+                    subtitle: (task.key == 'Bảng xếp hạng' ||
+                            task.key == 'Hòm thư' ||
+                            task.key == 'Thư viện')
+                        ? const Text('Tùy chọn mới (tự động nhận & học)')
                         : null,
                     value: task.value,
                     onChanged: (value) {
@@ -751,6 +808,8 @@ class _HomePageState extends State<HomePage>
                   ),
                   if (task.value && _attemptInputs.containsKey(task.key))
                     _attemptLimitField(task.key, _attemptInputs[task.key]!),
+                  if (task.value && task.key == 'Nhà lao')
+                    _prisonModeSelector(),
                 ],
               ),
             ),
