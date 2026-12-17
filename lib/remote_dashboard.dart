@@ -28,7 +28,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
   String? mode;
   bool loaded = false;
   int tab = 0;
-  final tasks = <String>['Phủ trạch','Binh khố','Hoàng cung','Lưu đày','Thông thương','Nhà lao','Thăm hỏi','Tàng Kinh Các','Thư viện','Thảo phạt','Bảng xếp hạng','Hòm thư'];
+  final tasks = <String>['Phủ trạch','Binh khố','Hoàng cung','Lưu đày','Thông thương','Nhà lao','Thăm hỏi','Tàng Kinh Các','Thư viện','Thảo phạt','Bảng xếp hạng','Hòm thư','Trưng thu quan phủ','Tự ngồi phủ','Tự ngồi quan/thư/thương'];
   List<AccountProfile> profiles = [];
   AutoScheduler? scheduler;
   bool loadingProgress = false;

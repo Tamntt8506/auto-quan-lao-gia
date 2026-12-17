@@ -3,6 +3,7 @@ package com.example.auto_quan
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,9 @@ import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
 
@@ -22,7 +26,52 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "auto_quan/accessibility"
     private var methodChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val encodeExecutor = Executors.newSingleThreadExecutor()
     private var pendingCapturePermissionResult: MethodChannel.Result? = null
+    private var overlayListenerRef: ((String) -> Unit)? = null
+    private var pendingLaunchCommand: String? = null
+
+    private fun replyOnce(
+        result: MethodChannel.Result,
+        replied: AtomicBoolean,
+        block: (MethodChannel.Result) -> Unit
+    ) {
+        if (!replied.compareAndSet(false, true)) return
+        mainHandler.post {
+            try {
+                block(result)
+            } catch (_: IllegalStateException) {
+            }
+        }
+    }
+
+    private fun launchIntentSafely(intent: Intent): Boolean {
+        return try {
+            val exempt = AutoAccessibilityService.instance
+            if (exempt != null) {
+                exempt.startActivity(intent)
+            } else {
+                startActivity(intent)
+            }
+            true
+        } catch (_: Exception) {
+            try {
+                startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val cmd = intent.getStringExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
+        if (!cmd.isNullOrBlank()) {
+            methodChannel?.invokeMethod("onOverlayCommand", cmd)
+                ?: run { pendingLaunchCommand = cmd }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -33,21 +82,36 @@ class MainActivity : FlutterActivity() {
         )
         methodChannel = channel
 
-        FloatingOverlayService.commandListener = { command ->
+        val listener: (String) -> Unit = { command ->
             mainHandler.post {
                 methodChannel?.invokeMethod("onOverlayCommand", command)
             }
         }
+        overlayListenerRef = listener
+        FloatingOverlayService.commandListener = listener
+
+        val pendingCmd = intent?.getStringExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
+            ?: pendingLaunchCommand
+        if (!pendingCmd.isNullOrBlank()) {
+            pendingLaunchCommand = null
+            mainHandler.post {
+                methodChannel?.invokeMethod("onOverlayCommand", pendingCmd)
+            }
+        }
 
         channel.setMethodCallHandler { call, result ->
+            val replied = AtomicBoolean(false)
 
             when (call.method) {
 
                 "openAccessibilitySettings" -> {
-                    startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    )
-                    result.success(true)
+                    val ok = try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(ok)
                 }
 
                 "isAccessibilityEnabled" -> {
@@ -91,7 +155,7 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     } else {
                         service.gameGesture(x, y, endX, endY, durationMs, holdAtEnd) { completed ->
-                            result.success(completed)
+                            replyOnce(result, replied) { it.success(completed) }
                         }
                     }
                 }
@@ -99,7 +163,7 @@ class MainActivity : FlutterActivity() {
                 "testGameOCR" -> {
                     val service = AutoAccessibilityService.instance
                     val gameIntent = packageManager.getLaunchIntentForPackage(
-                        "com.szckhd.jwgly.azvn"
+                        AutoAccessibilityService.GAME_PACKAGE
                     )
 
                     if (service == null || gameIntent == null) {
@@ -113,12 +177,18 @@ class MainActivity : FlutterActivity() {
                         if (!alreadyForeground) {
                             gameIntent.addFlags(
                                 Intent.FLAG_ACTIVITY_NEW_TASK or
-                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                             )
-                            startActivity(gameIntent)
+                            if (!launchIntentSafely(gameIntent)) {
+                                replyOnce(result, replied) {
+                                    it.error("OCR_FAILED", "Cannot launch game", null)
+                                }
+                                return@setMethodCallHandler
+                            }
                         }
 
                         fun tryRecognize(attempt: Int) {
+                            if (replied.get()) return
                             service.recognizeGameScreen { detected, failure ->
                                 if (detected != null) {
                                     android.util.Log.i(
@@ -128,19 +198,19 @@ class MainActivity : FlutterActivity() {
                                             "${item.text}@(${b?.centerX()},${b?.centerY()})"
                                         }
                                     )
-                                    result.success(
-                                        detected.map { it.text.trim() }
-                                            .filter { it.isNotEmpty() }
-                                            .take(40)
-                                    )
+                                    replyOnce(result, replied) {
+                                        it.success(
+                                            detected.map { item -> item.text.trim() }
+                                                .filter { text -> text.isNotEmpty() }
+                                                .take(40)
+                                        )
+                                    }
                                 } else if (attempt < 10) {
                                     mainHandler.postDelayed({ tryRecognize(attempt + 1) }, 600L)
                                 } else {
-                                    result.error(
-                                        "OCR_FAILED",
-                                        failure,
-                                        null
-                                    )
+                                    replyOnce(result, replied) {
+                                        it.error("OCR_FAILED", failure, null)
+                                    }
                                 }
                             }
                         }
@@ -151,10 +221,11 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
+
                 "openGame" -> {
                     val service = AutoAccessibilityService.instance
                     val intent = packageManager.getLaunchIntentForPackage(
-                        "com.szckhd.jwgly.azvn"
+                        AutoAccessibilityService.GAME_PACKAGE
                     )
                     if (intent == null || service == null) {
                         result.success(false)
@@ -163,24 +234,26 @@ class MainActivity : FlutterActivity() {
                     } else {
                         intent.addFlags(
                             Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                         )
-                        try {
-                            startActivity(intent)
-                            result.success(true)
-                        } catch (_: Exception) {
-                            result.success(false)
-                        }
+                        result.success(launchIntentSafely(intent))
                     }
                 }
 
                 "systemBack" -> {
                     val service = AutoAccessibilityService.instance
-                    result.success(
-                        service?.performGlobalAction(
-                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
-                        ) == true
-                    )
+                    val ok = if (service == null || service.isOwnAppForeground()) {
+                        false
+                    } else {
+                        try {
+                            service.performGlobalAction(
+                                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                            )
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    result.success(ok)
                 }
 
                 "needsScreenCapturePermission" -> {
@@ -204,11 +277,16 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         } else {
                             pendingCapturePermissionResult = result
-                            @Suppress("DEPRECATION")
-                            startActivityForResult(
-                                manager.createScreenCaptureIntent(),
-                                REQUEST_MEDIA_PROJECTION
-                            )
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(
+                                    manager.createScreenCaptureIntent(),
+                                    REQUEST_MEDIA_PROJECTION
+                                )
+                            } catch (_: Exception) {
+                                pendingCapturePermissionResult = null
+                                result.success(false)
+                            }
                         }
                     }
                 }
@@ -220,9 +298,11 @@ class MainActivity : FlutterActivity() {
                     } else {
                         service.recognizeGameScreen { detected, failure ->
                             if (detected == null) {
-                                result.error("SCAN_FAILED", "Cannot scan game", failure)
+                                replyOnce(result, replied) {
+                                    it.error("SCAN_FAILED", "Cannot scan game", failure)
+                                }
                             } else {
-                                result.success(detected.mapNotNull { item ->
+                                val mapped = detected.mapNotNull { item ->
                                     item.bounds?.let { bounds ->
                                         mapOf(
                                             "text" to item.text,
@@ -232,7 +312,8 @@ class MainActivity : FlutterActivity() {
                                             "bottom" to bounds.bottom
                                         )
                                     }
-                                })
+                                }
+                                replyOnce(result, replied) { it.success(mapped) }
                             }
                         }
                     }
@@ -245,22 +326,28 @@ class MainActivity : FlutterActivity() {
                     } else {
                         service.captureGameScreen { bitmap, failure ->
                             if (bitmap == null) {
-                                result.error("CAPTURE_FAILED", "Cannot capture game", failure)
+                                replyOnce(result, replied) {
+                                    it.error("CAPTURE_FAILED", "Cannot capture game", failure)
+                                }
                             } else {
-                                try {
-                                    val output = java.io.ByteArrayOutputStream()
-                                    if (bitmap.compress(
-                                        android.graphics.Bitmap.CompressFormat.PNG,
-                                        100, output
-                                    )) {
-                                        result.success(output.toByteArray())
-                                    } else {
-                                        result.error("ENCODE_FAILED", "Cannot encode image", null)
+                                encodeExecutor.execute {
+                                    try {
+                                        val output = ByteArrayOutputStream()
+                                        if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                                            val bytes = output.toByteArray()
+                                            replyOnce(result, replied) { it.success(bytes) }
+                                        } else {
+                                            replyOnce(result, replied) {
+                                                it.error("ENCODE_FAILED", "Cannot encode image", null)
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        replyOnce(result, replied) {
+                                            it.error("CAPTURE_ERROR", e.message, null)
+                                        }
+                                    } finally {
+                                        if (!bitmap.isRecycled) bitmap.recycle()
                                     }
-                                } catch (e: Exception) {
-                                    result.error("CAPTURE_ERROR", e.message, null)
-                                } finally {
-                                    bitmap.recycle()
                                 }
                             }
                         }
@@ -272,14 +359,21 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "openOverlaySettings" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(intent)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else {
+                        true
                     }
-                    result.success(true)
+                    result.success(ok)
                 }
 
                 "isOverlayVisible" -> {
@@ -293,8 +387,12 @@ class MainActivity : FlutterActivity() {
                         val intent = Intent(this, FloatingOverlayService::class.java).apply {
                             action = FloatingOverlayService.ACTION_SHOW
                         }
-                        startService(intent)
-                        result.success(true)
+                        try {
+                            startService(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
                     }
                 }
 
@@ -322,27 +420,73 @@ class MainActivity : FlutterActivity() {
             val pending = pendingCapturePermissionResult
             pendingCapturePermissionResult = null
             if (resultCode == Activity.RESULT_OK && data != null) {
+                val settled = AtomicBoolean(false)
+                val timeoutRunnable = Runnable {
+                    if (settled.compareAndSet(false, true)) {
+                        ScreenCaptureService.onInitResult = null
+                        pending?.success(ScreenCaptureHelper.isReady)
+                    }
+                }
+                ScreenCaptureService.onInitResult = { ok ->
+                    mainHandler.post {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        if (settled.compareAndSet(false, true)) {
+                            ScreenCaptureService.onInitResult = null
+                            pending?.success(ok)
+                        }
+                    }
+                }
+                mainHandler.postDelayed(timeoutRunnable, 3000L)
+
                 val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
                     action = ScreenCaptureService.ACTION_START
                     putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
                     putExtra(ScreenCaptureService.EXTRA_DATA, data)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent)
-                } else {
-                    startService(serviceIntent)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(serviceIntent)
+                    } else {
+                        startService(serviceIntent)
+                    }
+                } catch (_: Exception) {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    if (settled.compareAndSet(false, true)) {
+                        ScreenCaptureService.onInitResult = null
+                        pending?.success(false)
+                    }
                 }
-                pending?.success(true)
             } else {
                 pending?.success(false)
             }
         }
     }
 
-    override fun onDestroy() {
-        pendingCapturePermissionResult = null
-        FloatingOverlayService.commandListener = null
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        if (FloatingOverlayService.commandListener === overlayListenerRef) {
+            FloatingOverlayService.commandListener = null
+        }
+        methodChannel?.setMethodCallHandler(null)
         methodChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        ScreenCaptureService.onInitResult = null
+        pendingCapturePermissionResult?.let {
+            try {
+                it.success(false)
+            } catch (_: Exception) {
+            }
+        }
+        pendingCapturePermissionResult = null
+        if (FloatingOverlayService.commandListener === overlayListenerRef) {
+            FloatingOverlayService.commandListener = null
+        }
+        overlayListenerRef = null
+        methodChannel = null
+        encodeExecutor.shutdownNow()
         super.onDestroy()
     }
 }

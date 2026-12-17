@@ -20,6 +20,191 @@ enum PrisonMode {
       );
 }
 
+enum PhuEstateLevel {
+  level1(1, 'Phủ đệ cấp 1'),
+  level2(2, 'Phủ đệ cấp 2'),
+  level3(3, 'Phủ đệ cấp 3');
+
+  final int level;
+  final String label;
+  const PhuEstateLevel(this.level, this.label);
+
+  static PhuEstateLevel fromLevel(int? level) => PhuEstateLevel.values.firstWhere(
+        (v) => v.level == level,
+        orElse: () => PhuEstateLevel.level1,
+      );
+}
+
+enum InstituteBranch {
+  quan('quan', 'Quan', 'Quan viện'),
+  thu('thu', 'Thư', 'Thư viện'),
+  thuong('thuong', 'Thương', 'Thương viện');
+
+  final String id;
+  final String shortLabel;
+  final String buildingPrefix;
+  const InstituteBranch(this.id, this.shortLabel, this.buildingPrefix);
+}
+
+enum InstituteLevel {
+  level3(3, 'cấp 3'),
+  level4(4, 'cấp 4'),
+  level5(5, 'cấp 5'),
+  level6(6, 'cấp 6');
+
+  final int level;
+  final String suffix;
+  const InstituteLevel(this.level, this.suffix);
+
+  String labelFor(InstituteBranch branch) => '${branch.buildingPrefix} $suffix';
+
+  static InstituteLevel fromLevel(int? level) => InstituteLevel.values.firstWhere(
+        (v) => v.level == level,
+        orElse: () => InstituteLevel.level3,
+      );
+}
+
+class AutoSitPhuConfig {
+  final PhuEstateLevel level;
+  final List<String> accounts;
+
+  const AutoSitPhuConfig({
+    this.level = PhuEstateLevel.level1,
+    this.accounts = const [],
+  });
+
+  bool matchesAccount(AccountProfile profile) {
+    final target = profile.username.trim().toLowerCase();
+    if (target.isEmpty) return false;
+    return accounts.any((a) => a.trim().toLowerCase() == target);
+  }
+
+  AutoSitPhuConfig copyWith({
+    PhuEstateLevel? level,
+    List<String>? accounts,
+  }) => AutoSitPhuConfig(
+        level: level ?? this.level,
+        accounts: accounts ?? this.accounts,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'level': level.level,
+        'accounts': accounts,
+      };
+
+  factory AutoSitPhuConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const AutoSitPhuConfig();
+    return AutoSitPhuConfig(
+      level: PhuEstateLevel.fromLevel(json['level'] as int?),
+      accounts: List<String>.from((json['accounts'] as List?) ?? const []),
+    );
+  }
+}
+
+class InstituteSeatBranchConfig {
+  final bool enabled;
+  final InstituteLevel level;
+  final List<String> accounts;
+
+  const InstituteSeatBranchConfig({
+    this.enabled = false,
+    this.level = InstituteLevel.level3,
+    this.accounts = const [],
+  });
+
+  bool matchesAccount(AccountProfile profile) {
+    if (!enabled) return false;
+    final target = profile.username.trim().toLowerCase();
+    if (target.isEmpty) return false;
+    return accounts.any((a) => a.trim().toLowerCase() == target);
+  }
+
+  InstituteSeatBranchConfig copyWith({
+    bool? enabled,
+    InstituteLevel? level,
+    List<String>? accounts,
+  }) => InstituteSeatBranchConfig(
+        enabled: enabled ?? this.enabled,
+        level: level ?? this.level,
+        accounts: accounts ?? this.accounts,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'level': level.level,
+        'accounts': accounts,
+      };
+
+  factory InstituteSeatBranchConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const InstituteSeatBranchConfig();
+    return InstituteSeatBranchConfig(
+      enabled: json['enabled'] as bool? ?? false,
+      level: InstituteLevel.fromLevel(json['level'] as int?),
+      accounts: List<String>.from((json['accounts'] as List?) ?? const []),
+    );
+  }
+}
+
+class AutoSitInstitutesConfig {
+  final InstituteSeatBranchConfig quan;
+  final InstituteSeatBranchConfig thu;
+  final InstituteSeatBranchConfig thuong;
+
+  const AutoSitInstitutesConfig({
+    this.quan = const InstituteSeatBranchConfig(),
+    this.thu = const InstituteSeatBranchConfig(),
+    this.thuong = const InstituteSeatBranchConfig(),
+  });
+
+  InstituteSeatBranchConfig forBranch(InstituteBranch branch) => switch (branch) {
+        InstituteBranch.quan => quan,
+        InstituteBranch.thu => thu,
+        InstituteBranch.thuong => thuong,
+      };
+
+  AutoSitInstitutesConfig withBranch(
+    InstituteBranch branch,
+    InstituteSeatBranchConfig config,
+  ) => switch (branch) {
+        InstituteBranch.quan => AutoSitInstitutesConfig(
+            quan: config,
+            thu: thu,
+            thuong: thuong,
+          ),
+        InstituteBranch.thu => AutoSitInstitutesConfig(
+            quan: quan,
+            thu: config,
+            thuong: thuong,
+          ),
+        InstituteBranch.thuong => AutoSitInstitutesConfig(
+            quan: quan,
+            thu: thu,
+            thuong: config,
+          ),
+      };
+
+  Map<String, dynamic> toJson() => {
+        'quan': quan.toJson(),
+        'thu': thu.toJson(),
+        'thuong': thuong.toJson(),
+      };
+
+  factory AutoSitInstitutesConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const AutoSitInstitutesConfig();
+    return AutoSitInstitutesConfig(
+      quan: InstituteSeatBranchConfig.fromJson(
+        json['quan'] is Map ? Map<String, dynamic>.from(json['quan'] as Map) : null,
+      ),
+      thu: InstituteSeatBranchConfig.fromJson(
+        json['thu'] is Map ? Map<String, dynamic>.from(json['thu'] as Map) : null,
+      ),
+      thuong: InstituteSeatBranchConfig.fromJson(
+        json['thuong'] is Map ? Map<String, dynamic>.from(json['thuong'] as Map) : null,
+      ),
+    );
+  }
+}
+
 typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
@@ -42,6 +227,8 @@ class AutoScheduler {
   PrisonMode prisonMode = PrisonMode.everyDayFull;
   // Per-profile cycle tracking: { 'day1': 'yyyy-MM-dd', 'doneDay': 'yyyy-MM-dd', 'forceDay2': bool }
   final Map<String, Map<String, dynamic>> prisonCycle = {};
+  AutoSitPhuConfig sitPhuConfig = const AutoSitPhuConfig();
+  AutoSitInstitutesConfig sitInstitutesConfig = const AutoSitInstitutesConfig();
   bool running = false;
   bool _busy = false;
   String? activeProfile;
@@ -82,6 +269,16 @@ class AutoScheduler {
     for (final entry in rawCycle.entries) {
       prisonCycle[entry.key as String] = Map<String, dynamic>.from(entry.value as Map);
     }
+    sitPhuConfig = AutoSitPhuConfig.fromJson(
+      data['sitPhuConfig'] is Map
+          ? Map<String, dynamic>.from(data['sitPhuConfig'] as Map)
+          : null,
+    );
+    sitInstitutesConfig = AutoSitInstitutesConfig.fromJson(
+      data['sitInstitutesConfig'] is Map
+          ? Map<String, dynamic>.from(data['sitInstitutesConfig'] as Map)
+          : null,
+    );
   }
 
   Future<void> save() async {
@@ -98,6 +295,8 @@ class AutoScheduler {
       'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
       'prisonMode': prisonMode.id,
       'prisonCycle': prisonCycle,
+      'sitPhuConfig': sitPhuConfig.toJson(),
+      'sitInstitutesConfig': sitInstitutesConfig.toJson(),
     }));
     if (!ok) throw StateError('Cannot save progress');
   }

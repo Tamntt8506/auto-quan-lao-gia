@@ -8,6 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,7 +27,9 @@ class FloatingOverlayService : Service() {
         const val ACTION_UPDATE_STATUS = "com.example.auto_quan.OVERLAY_STATUS"
         const val EXTRA_STATUS = "status"
         const val EXTRA_RUNNING = "running"
+        const val EXTRA_PENDING_COMMAND = "pending_command"
 
+        @Volatile
         var isRunning: Boolean = false
             private set
 
@@ -44,9 +47,9 @@ class FloatingOverlayService : Service() {
         }
 
         fun updateStatus(status: String, running: Boolean) {
-            currentStatusText = status
-            currentAutoRunning = running
             mainHandler.post {
+                currentStatusText = status
+                currentAutoRunning = running
                 activeInstance?.refreshUi()
             }
         }
@@ -65,6 +68,7 @@ class FloatingOverlayService : Service() {
     private var startStopButton: Button? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
+    private var lastActionAtMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -89,11 +93,29 @@ class FloatingOverlayService : Service() {
             }
             else -> refreshUi()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun dp(value: Int): Int {
         return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun launchMainActivity(pendingCommand: String? = null) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (pendingCommand != null) {
+                putExtra(EXTRA_PENDING_COMMAND, pendingCommand)
+            }
+        } ?: return
+        try {
+            val exempt = AutoAccessibilityService.instance
+            if (exempt != null) {
+                exempt.startActivity(launchIntent)
+            } else {
+                startActivity(launchIntent)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun buildOverlayView() {
@@ -120,6 +142,10 @@ class FloatingOverlayService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = dp(12)
             y = dp(160)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         params = layoutParams
 
@@ -190,7 +216,20 @@ class FloatingOverlayService : Service() {
             setBackgroundColor(Color.parseColor("#DDB66B"))
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener {
-                commandListener?.invoke(if (currentAutoRunning) "stop" else "start")
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastActionAtMs < 500L) return@setOnClickListener
+                lastActionAtMs = now
+                val cmd = if (currentAutoRunning) "stop" else "start"
+                if (cmd == "start") {
+                    expanded = false
+                    panel.visibility = View.GONE
+                }
+                val listener = commandListener
+                if (listener != null) {
+                    listener.invoke(cmd)
+                } else {
+                    launchMainActivity(pendingCommand = cmd)
+                }
             }
         }
         startStopButton = actionBtn
@@ -207,10 +246,7 @@ class FloatingOverlayService : Service() {
             setBackgroundColor(Color.parseColor("#2B3447"))
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener {
-                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                if (launchIntent != null) startActivity(launchIntent)
+                launchMainActivity()
             }
         }
         btnRow.addView(openBtn, LinearLayout.LayoutParams(
@@ -260,9 +296,14 @@ class FloatingOverlayService : Service() {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                    p.x = initialX + dx
-                    p.y = initialY + dy
-                    windowManager?.updateViewLayout(container, p)
+                    val maxX = (resources.displayMetrics.widthPixels - bubbleSize).coerceAtLeast(0)
+                    val maxY = (resources.displayMetrics.heightPixels - bubbleSize).coerceAtLeast(0)
+                    p.x = (initialX + dx).coerceIn(0, maxX)
+                    p.y = (initialY + dy).coerceIn(0, maxY)
+                    try {
+                        windowManager?.updateViewLayout(container, p)
+                    } catch (_: Exception) {
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -272,12 +313,20 @@ class FloatingOverlayService : Service() {
                     }
                     true
                 }
+                MotionEvent.ACTION_CANCEL -> {
+                    moved = false
+                    true
+                }
                 else -> false
             }
         }
 
         rootView = container
-        windowManager?.addView(container, layoutParams)
+        try {
+            windowManager?.addView(container, layoutParams)
+        } catch (_: Exception) {
+            stopSelf()
+        }
     }
 
     private fun refreshUi() {

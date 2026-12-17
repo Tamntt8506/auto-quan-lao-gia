@@ -3,6 +3,7 @@ import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/main.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -2482,5 +2483,258 @@ void main() {
     );
     expect(res.outcome, TaskOutcome.completed);
     expect(res.confirmedAttempts, 1);
+  });
+
+  test('AutoScheduler persists sitPhuConfig and sitInstitutesConfig', () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = AutoScheduler()
+      ..sitPhuConfig = const AutoSitPhuConfig(
+        level: PhuEstateLevel.level2,
+        accounts: ['sophandoianh'],
+      )
+      ..sitInstitutesConfig = const AutoSitInstitutesConfig(
+        quan: InstituteSeatBranchConfig(
+          enabled: true,
+          level: InstituteLevel.level5,
+          accounts: ['sophandoianh'],
+        ),
+        thu: InstituteSeatBranchConfig(
+          enabled: true,
+          level: InstituteLevel.level4,
+          accounts: ['acc2'],
+        ),
+        thuong: InstituteSeatBranchConfig(
+          enabled: false,
+          level: InstituteLevel.level6,
+          accounts: [],
+        ),
+      );
+    await s.save();
+
+    final reloaded = AutoScheduler();
+    await reloaded.load();
+    expect(reloaded.sitPhuConfig.level, PhuEstateLevel.level2);
+    expect(reloaded.sitPhuConfig.accounts, ['sophandoianh']);
+    expect(
+      reloaded.sitPhuConfig.matchesAccount(
+        const AccountProfile(username: 'SOPHANDOIANH', server: 1),
+      ),
+      isTrue,
+    );
+    expect(reloaded.sitInstitutesConfig.quan.enabled, isTrue);
+    expect(reloaded.sitInstitutesConfig.quan.level, InstituteLevel.level5);
+    expect(reloaded.sitInstitutesConfig.thu.level, InstituteLevel.level4);
+    expect(reloaded.sitInstitutesConfig.thuong.level, InstituteLevel.level6);
+  });
+
+  test('collectQuanPhuStrongholds opens Thông tin cứ điểm and taps Thu thập', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var backCount = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+          1 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550), label('Sứ Tiết Quan Phủ', 360, 720)],
+          2 => [label('Sứ Tiết Quan Phủ', 360, 100), label('Thông tin cứ điểm', 560, 260)],
+          3 => [label('Thông tin cứ điểm', 360, 220), label('Phủ đệ cấp 2', 220, 520), label('Thu thập', 540, 520)],
+          4 => [label('Thông tin cứ điểm', 360, 220), label('Chưa có cứ điểm', 360, 620)],
+          5 => [label('Sứ Tiết Quan Phủ', 360, 100), label('Thông tin cứ điểm', 560, 260)],
+          6 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectQuanPhuStrongholds(
+      tapGameBack: () async {
+        backCount++;
+        step = backCount == 1 ? 5 : 6;
+        return true;
+      },
+    );
+    expect(backCount, 2);
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('sitQuanPhuEstate skips unconfigured account and sits empty Phủ đệ cấp 2 for configured account', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+          1 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550), label('Sứ Tiết Quan Phủ', 360, 720)],
+          2 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 2/3', 180, 200),
+            label('Phủ đệ cấp 2', 220, 620),
+            label('Trống', 540, 620),
+          ],
+          3 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 1/3', 180, 200),
+            label('Phủ đệ cấp 2', 220, 620),
+            label('Đang ngồi', 540, 620),
+          ],
+          4 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    const config = AutoSitPhuConfig(
+      level: PhuEstateLevel.level2,
+      accounts: ['sophandoianh'],
+    );
+    final skipped = await GameEngine().sitQuanPhuEstate(
+      profile: const AccountProfile(username: 'otheracc', server: 1),
+      config: config,
+      tapGameBack: () async => fail('Should skip unconfigured account immediately'),
+    );
+    expect(skipped.outcome, TaskOutcome.noFreeAttempts);
+    expect(skipped.confirmedAttempts, 0);
+
+    final sat = await GameEngine().sitQuanPhuEstate(
+      profile: const AccountProfile(username: 'sophandoianh', server: 1),
+      config: config,
+      tapGameBack: () async {
+        step = 4;
+        return true;
+      },
+    );
+    expect(sat.outcome, TaskOutcome.completed);
+    expect(sat.confirmedAttempts, 1);
+  });
+
+  test('sitQuanPhuInstitutes sits matching Quan/Thư/Thương institute levels', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+          1 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550), label('Sứ Tiết Quan Phủ', 360, 720)],
+          2 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 2/3', 180, 200),
+            label('Quan', 160, 320),
+            label('Thư', 360, 320),
+            label('Thương', 560, 320),
+            label('Quan viện cấp 5', 220, 620),
+            label('Trống', 540, 620),
+          ],
+          3 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 1/3', 180, 200),
+            label('Quan viện cấp 5', 220, 620),
+            label('Đang ngồi', 540, 620),
+            label('Thư', 360, 320),
+          ],
+          4 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 1/3', 180, 200),
+            label('Thư viện cấp 4', 220, 620),
+            label('Ngồi', 540, 620),
+          ],
+          5 => [
+            label('Sứ Tiết Quan Phủ', 360, 100),
+            label('Lượt ngồi: 0/3', 180, 200),
+            label('Thư viện cấp 4', 220, 620),
+            label('Đang ngồi', 540, 620),
+          ],
+          6 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    const config = AutoSitInstitutesConfig(
+      quan: InstituteSeatBranchConfig(
+        enabled: true,
+        level: InstituteLevel.level5,
+        accounts: ['sophandoianh'],
+      ),
+      thu: InstituteSeatBranchConfig(
+        enabled: true,
+        level: InstituteLevel.level4,
+        accounts: ['sophandoianh'],
+      ),
+      thuong: InstituteSeatBranchConfig(
+        enabled: false,
+        level: InstituteLevel.level6,
+        accounts: ['sophandoianh'],
+      ),
+    );
+    final res = await GameEngine().sitQuanPhuInstitutes(
+      profile: const AccountProfile(username: 'sophandoianh', server: 1),
+      config: config,
+      tapGameBack: () async {
+        step = 6;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 2);
+  });
+
+  testWidgets('Task list includes Trưng thu quan phủ, Tự ngồi phủ, and Tự ngồi quan/thư/thương', (tester) async {
+    SharedPreferences.setMockInitialValues({'auto_quan_mode': 'executor'});
+
+    await tester.pumpWidget(const AutoQuanApp());
+    await tester.pumpAndSettle();
+
+    final mainScroll = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.text('Tự ngồi quan/thư/thương'),
+      400,
+      scrollable: mainScroll,
+    );
+    expect(find.text('Trưng thu quan phủ'), findsOneWidget);
+    expect(find.text('Tự ngồi phủ'), findsOneWidget);
+    expect(find.text('Tự ngồi quan/thư/thương'), findsOneWidget);
   });
 }

@@ -1,6 +1,5 @@
 package com.example.auto_quan
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,9 +10,10 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 
 /**
  * Fallback screen capture via MediaProjection for Android < 11 (API < 30),
@@ -24,6 +24,7 @@ object ScreenCaptureHelper {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var lastFrame: Bitmap? = null
     private var width: Int = 0
     private var height: Int = 0
     private var densityDpi: Int = 0
@@ -31,6 +32,28 @@ object ScreenCaptureHelper {
 
     val isReady: Boolean
         get() = mediaProjection != null && imageReader != null
+
+    private fun readRealMetrics(context: Context): Triple<Int, Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm != null) {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return Triple(
+                    metrics.widthPixels,
+                    metrics.heightPixels,
+                    metrics.densityDpi.coerceAtLeast(160)
+                )
+            }
+        }
+        val dm = context.resources.displayMetrics
+        return Triple(
+            dm.widthPixels.coerceAtLeast(1),
+            dm.heightPixels.coerceAtLeast(1),
+            dm.densityDpi.coerceAtLeast(160)
+        )
+    }
 
     fun init(context: Context, resultCode: Int, data: Intent): Boolean {
         release()
@@ -42,33 +65,42 @@ object ScreenCaptureHelper {
             null
         } ?: return false
 
-        val metrics = context.resources.displayMetrics
-        width = metrics.widthPixels.coerceAtLeast(1)
-        height = metrics.heightPixels.coerceAtLeast(1)
-        densityDpi = metrics.densityDpi.coerceAtLeast(160)
+        val (w, h, dpi) = readRealMetrics(context)
+        width = w
+        height = h
+        densityDpi = dpi
 
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                release()
+        return try {
+            projection.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    release()
+                }
+            }, mainHandler)
+
+            val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            val display = projection.createVirtualDisplay(
+                "auto_quan_capture",
+                width,
+                height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                mainHandler
+            )
+
+            mediaProjection = projection
+            imageReader = reader
+            virtualDisplay = display
+            true
+        } catch (_: Exception) {
+            try {
+                projection.stop()
+            } catch (_: Exception) {
             }
-        }, mainHandler)
-
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        val display = projection.createVirtualDisplay(
-            "auto_quan_capture",
-            width,
-            height,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            mainHandler
-        )
-
-        mediaProjection = projection
-        imageReader = reader
-        virtualDisplay = display
-        return true
+            release()
+            false
+        }
     }
 
     fun captureBitmap(callback: (Bitmap?, String?) -> Unit) {
@@ -85,13 +117,22 @@ object ScreenCaptureHelper {
                 if (image == null) {
                     // Retry once briefly if no new frame has been queued yet.
                     mainHandler.postDelayed({
+                        if (mediaProjection == null || imageReader == null) {
+                            callback(null, "MEDIA_PROJECTION_NOT_GRANTED")
+                            return@postDelayed
+                        }
                         var retryImage: Image? = null
                         try {
                             retryImage = imageReader?.acquireLatestImage()
-                            if (retryImage == null) {
+                            val bmp = if (retryImage != null) {
+                                imageToBitmap(retryImage)?.also { updateLastFrame(it) }
+                            } else {
+                                copyLastFrame()
+                            }
+                            if (bmp == null) {
                                 callback(null, "CAPTURE_BITMAP_FAILED")
                             } else {
-                                callback(imageToBitmap(retryImage), null)
+                                callback(bmp, null)
                             }
                         } catch (_: Exception) {
                             callback(null, "CAPTURE_BITMAP_FAILED")
@@ -101,7 +142,7 @@ object ScreenCaptureHelper {
                     }, 180)
                     return@post
                 }
-                val bmp = imageToBitmap(image)
+                val bmp = imageToBitmap(image)?.also { updateLastFrame(it) }
                 if (bmp == null) {
                     callback(null, "CAPTURE_BITMAP_FAILED")
                 } else {
@@ -115,22 +156,69 @@ object ScreenCaptureHelper {
         }
     }
 
+    private fun updateLastFrame(bmp: Bitmap) {
+        if (bmp.isRecycled) return
+        val copy = try {
+            bmp.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        }
+        if (copy != null) {
+            lastFrame?.recycle()
+            lastFrame = copy
+        }
+    }
+
+    private fun copyLastFrame(): Bitmap? {
+        val cached = lastFrame ?: return null
+        if (cached.isRecycled) return null
+        return try {
+            cached.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun imageToBitmap(image: Image): Bitmap? {
         val plane = image.planes.firstOrNull() ?: return null
+        val imgW = image.width.coerceAtLeast(1)
+        val imgH = image.height.coerceAtLeast(1)
         val buffer = plane.buffer
-        val pixelStride = plane.pixelStride
+        buffer.rewind()
+        val pixelStride = plane.pixelStride.coerceAtLeast(4)
         val rowStride = plane.rowStride
-        val rowPadding = rowStride - pixelStride * width
-        val fullWidth = width + if (pixelStride > 0) rowPadding / pixelStride else 0
-        val raw = Bitmap.createBitmap(fullWidth.coerceAtLeast(width), height, Bitmap.Config.ARGB_8888)
-        raw.copyPixelsFromBuffer(buffer)
-        if (raw.width == width) return raw
-        val cropped = Bitmap.createBitmap(raw, 0, 0, width, height)
-        raw.recycle()
-        return cropped
+        val rowPadding = rowStride - pixelStride * imgW
+        if (rowPadding <= 0 && buffer.remaining() >= imgW * imgH * pixelStride) {
+            val bitmap = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(buffer)
+            return bitmap
+        }
+
+        // Row-by-row copy avoids BufferUnderflow when trailing row padding is omitted.
+        val bitmap = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
+        val rowBytes = imgW * pixelStride
+        val tightBuffer = java.nio.ByteBuffer.allocateDirect(rowBytes * imgH)
+        val rowScratch = ByteArray(rowBytes)
+        val limit = buffer.limit()
+        for (row in 0 until imgH) {
+            val offset = row * rowStride
+            if (offset + rowBytes > limit) {
+                bitmap.recycle()
+                return null
+            }
+            buffer.position(offset)
+            buffer.get(rowScratch, 0, rowBytes)
+            tightBuffer.put(rowScratch)
+        }
+        tightBuffer.rewind()
+        bitmap.copyPixelsFromBuffer(tightBuffer)
+        return bitmap
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
+        lastFrame?.recycle()
+        lastFrame = null
         try {
             virtualDisplay?.release()
         } catch (_: Exception) {

@@ -8,6 +8,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.CancellationException
 
 class GameTextRecognizer(private val context: Context) {
 
@@ -17,6 +18,8 @@ class GameTextRecognizer(private val context: Context) {
     )
 
     private var recognizer: TextRecognizer? = null
+    @Volatile
+    private var closed = false
 
     private fun getOrCreateRecognizer(): TextRecognizer {
         recognizer?.let { return it }
@@ -34,6 +37,10 @@ class GameTextRecognizer(private val context: Context) {
         onSuccess: (List<DetectedText>) -> Unit,
         onError: (Exception) -> Unit
     ) {
+        if (closed || bitmap.isRecycled) {
+            onError(CancellationException("Recognizer closed or bitmap recycled"))
+            return
+        }
         try {
             val client = getOrCreateRecognizer()
             val image = InputImage.fromBitmap(bitmap, 0)
@@ -54,12 +61,16 @@ class GameTextRecognizer(private val context: Context) {
                 .addOnFailureListener { error ->
                     onError(error)
                 }
+                .addOnCanceledListener {
+                    onError(CancellationException("Text recognition canceled"))
+                }
         } catch (t: Throwable) {
             onError(if (t is Exception) t else RuntimeException(t))
         }
     }
 
     fun close() {
+        closed = true
         try {
             recognizer?.close()
         } catch (_: Throwable) {

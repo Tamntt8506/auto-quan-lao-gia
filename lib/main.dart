@@ -71,7 +71,11 @@ class _HomePageState extends State<HomePage>
   Future<void> loadProgress() async {
     await scheduler.load();
     if (mounted) {
-      setState(() => _prisonMode = scheduler.prisonMode);
+      setState(() {
+        _prisonMode = scheduler.prisonMode;
+        _sitPhuConfig = scheduler.sitPhuConfig;
+        _sitInstitutesConfig = scheduler.sitInstitutesConfig;
+      });
     }
   }
 
@@ -109,6 +113,9 @@ class _HomePageState extends State<HomePage>
       'Thông thương',
       'Bảng xếp hạng',
       'Hòm thư',
+      'Trưng thu quan phủ',
+      'Tự ngồi phủ',
+      'Tự ngồi quan/thư/thương',
     };
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
@@ -257,6 +264,19 @@ class _HomePageState extends State<HomePage>
           'Hòm thư' => gameEngine.collectDailyMail(
             tapGameBack: gameEngine.tapGameBack,
             closeDialog: gameEngine.closeModalDialog,
+          ),
+          'Trưng thu quan phủ' => gameEngine.collectQuanPhuStrongholds(
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Tự ngồi phủ' => gameEngine.sitQuanPhuEstate(
+            profile: profile,
+            config: scheduler.sitPhuConfig,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
+          'Tự ngồi quan/thư/thương' => gameEngine.sitQuanPhuInstitutes(
+            profile: profile,
+            config: scheduler.sitInstitutesConfig,
+            tapGameBack: gameEngine.tapGameBack,
           ),
           _ => throw StateError('Unsupported task: $task'),
             };
@@ -476,6 +496,9 @@ class _HomePageState extends State<HomePage>
     'Bảng xếp hạng': false,
     'Nhà lao': true,
     'Hòm thư': false,
+    'Trưng thu quan phủ': false,
+    'Tự ngồi phủ': false,
+    'Tự ngồi quan/thư/thương': false,
   };
 
   final _attemptInputs = {
@@ -484,6 +507,282 @@ class _HomePageState extends State<HomePage>
   };
   SharedPreferences? _attemptPreferences;
   PrisonMode _prisonMode = PrisonMode.everyDayFull;
+  AutoSitPhuConfig _sitPhuConfig = const AutoSitPhuConfig();
+  AutoSitInstitutesConfig _sitInstitutesConfig =
+      const AutoSitInstitutesConfig();
+  final Map<InstituteBranch, TextEditingController> _instituteAccInputs = {
+    for (final branch in InstituteBranch.values) branch: TextEditingController(),
+  };
+
+  Future<void> _saveSitPhu(AutoSitPhuConfig next) async {
+    setState(() => _sitPhuConfig = next);
+    scheduler.sitPhuConfig = next;
+    await scheduler.save();
+  }
+
+  Future<void> _saveSitInstitutes(AutoSitInstitutesConfig next) async {
+    setState(() => _sitInstitutesConfig = next);
+    scheduler.sitInstitutesConfig = next;
+    await scheduler.save();
+  }
+
+  List<String> _addAccountName(List<String> current, String raw) {
+    final name = raw.trim();
+    if (name.isEmpty) return current;
+    if (current.any((a) => a.trim().toLowerCase() == name.toLowerCase())) {
+      return current;
+    }
+    return [...current, name];
+  }
+
+  List<String> _removeAccountName(List<String> current, String target) {
+    return current
+        .where((a) => a.trim().toLowerCase() != target.trim().toLowerCase())
+        .toList();
+  }
+
+  Widget _sitPhuSelector() {
+    final availableProfiles = profiles
+        .map((p) => p.username.trim())
+        .where((u) =>
+            u.isNotEmpty &&
+            !_sitPhuConfig.accounts
+                .any((a) => a.trim().toLowerCase() == u.toLowerCase()))
+        .toSet()
+        .toList();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DropdownButtonFormField<PhuEstateLevel>(
+            initialValue: _sitPhuConfig.level,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Chọn cấp Phủ đệ tự ngồi',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              for (final lv in PhuEstateLevel.values)
+                DropdownMenuItem(
+                  value: lv,
+                  child: Text(lv.label),
+                ),
+            ],
+            onChanged: (value) async {
+              if (value == null) return;
+              await _saveSitPhu(_sitPhuConfig.copyWith(level: value));
+            },
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            key: ValueKey('phu_add_${_sitPhuConfig.accounts.length}_${availableProfiles.length}'),
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: availableProfiles.isEmpty
+                  ? 'Đã hết acc để thêm từ danh sách máy'
+                  : 'Thêm acc cài tự động ngồi phủ',
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              for (final username in availableProfiles)
+                DropdownMenuItem(
+                  value: username,
+                  child: Text(username),
+                ),
+            ],
+            onChanged: availableProfiles.isEmpty
+                ? null
+                : (username) async {
+                    if (username == null) return;
+                    await _saveSitPhu(
+                      _sitPhuConfig.copyWith(
+                        accounts: _addAccountName(_sitPhuConfig.accounts, username),
+                      ),
+                    );
+                  },
+          ),
+          const SizedBox(height: 6),
+          if (_sitPhuConfig.accounts.isEmpty)
+            const Text(
+              'Chưa chọn acc nào. Thêm acc có trong máy để tự động ngồi phủ.',
+              style: TextStyle(fontSize: 12),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final acc in _sitPhuConfig.accounts)
+                  InputChip(
+                    label: Text(acc),
+                    onDeleted: () => _saveSitPhu(
+                      _sitPhuConfig.copyWith(
+                        accounts: _removeAccountName(_sitPhuConfig.accounts, acc),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sitInstitutesSelector() {
+    final savedNames = profiles
+        .map((p) => p.username.trim())
+        .where((u) => u.isNotEmpty)
+        .toSet()
+        .toList();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        children: [
+          for (final branch in InstituteBranch.values)
+            Builder(
+              builder: (context) {
+                final branchCfg = _sitInstitutesConfig.forBranch(branch);
+                final ctrl = _instituteAccInputs[branch]!;
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            'Mục ${branch.shortLabel} (${branch.buildingPrefix})',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          value: branchCfg.enabled,
+                          onChanged: (enabled) => _saveSitInstitutes(
+                            _sitInstitutesConfig.withBranch(
+                              branch,
+                              branchCfg.copyWith(enabled: enabled),
+                            ),
+                          ),
+                        ),
+                        DropdownButtonFormField<InstituteLevel>(
+                          initialValue: branchCfg.level,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: 'Chọn cấp ${branch.buildingPrefix}',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: [
+                            for (final lv in InstituteLevel.values)
+                              DropdownMenuItem(
+                                value: lv,
+                                child: Text(lv.labelFor(branch)),
+                              ),
+                          ],
+                          onChanged: (value) {
+                            if (value == null) return;
+                            _saveSitInstitutes(
+                              _sitInstitutesConfig.withBranch(
+                                branch,
+                                branchCfg.copyWith(level: value),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: ctrl,
+                                decoration: InputDecoration(
+                                  labelText: 'Điền tên acc (${branch.shortLabel})',
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            IconButton(
+                              tooltip: 'Thêm acc',
+                              icon: const Icon(Icons.add_circle),
+                              onPressed: () async {
+                                final next = _addAccountName(
+                                  branchCfg.accounts,
+                                  ctrl.text,
+                                );
+                                ctrl.clear();
+                                await _saveSitInstitutes(
+                                  _sitInstitutesConfig.withBranch(
+                                    branch,
+                                    branchCfg.copyWith(accounts: next),
+                                  ),
+                                );
+                              },
+                            ),
+                            if (savedNames.isNotEmpty)
+                              PopupMenuButton<String>(
+                                tooltip: 'Chọn acc có sẵn',
+                                icon: const Icon(Icons.arrow_drop_down_circle),
+                                onSelected: (name) => _saveSitInstitutes(
+                                  _sitInstitutesConfig.withBranch(
+                                    branch,
+                                    branchCfg.copyWith(
+                                      accounts: _addAccountName(
+                                        branchCfg.accounts,
+                                        name,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                itemBuilder: (_) => [
+                                  for (final name in savedNames)
+                                    PopupMenuItem(
+                                      value: name,
+                                      child: Text(name),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        ),
+                        if (branchCfg.accounts.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final acc in branchCfg.accounts)
+                                InputChip(
+                                  label: Text(acc),
+                                  onDeleted: () => _saveSitInstitutes(
+                                    _sitInstitutesConfig.withBranch(
+                                      branch,
+                                      branchCfg.copyWith(
+                                        accounts: _removeAccountName(
+                                          branchCfg.accounts,
+                                          acc,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _prisonModeSelector() {
     return Padding(
@@ -592,6 +891,9 @@ class _HomePageState extends State<HomePage>
     gameEngine.stop();
     scheduler.stop();
     for (final controller in _attemptInputs.values) {
+      controller.dispose();
+    }
+    for (final controller in _instituteAccInputs.values) {
       controller.dispose();
     }
     WidgetsBinding.instance.removeObserver(this);
@@ -925,8 +1227,11 @@ class _HomePageState extends State<HomePage>
                     title: Text(task.key),
                     subtitle: (task.key == 'Bảng xếp hạng' ||
                             task.key == 'Hòm thư' ||
-                            task.key == 'Thư viện')
-                        ? const Text('Tùy chọn mới (tự động nhận & học)')
+                            task.key == 'Thư viện' ||
+                            task.key == 'Trưng thu quan phủ' ||
+                            task.key == 'Tự ngồi phủ' ||
+                            task.key == 'Tự ngồi quan/thư/thương')
+                        ? const Text('Tùy chọn mới (tự động nhận & ngồi)')
                         : null,
                     value: task.value,
                     onChanged: (value) {
@@ -937,6 +1242,10 @@ class _HomePageState extends State<HomePage>
                     _attemptLimitField(task.key, _attemptInputs[task.key]!),
                   if (task.value && task.key == 'Nhà lao')
                     _prisonModeSelector(),
+                  if (task.value && task.key == 'Tự ngồi phủ')
+                    _sitPhuSelector(),
+                  if (task.value && task.key == 'Tự ngồi quan/thư/thương')
+                    _sitInstitutesSelector(),
                 ],
               ),
             ),

@@ -23,15 +23,21 @@ class ScreenCaptureService : Service() {
         const val EXTRA_DATA = "data"
         private const val CHANNEL_ID = "auto_quan_capture"
         private const val NOTIFICATION_ID = 1002
+
+        @Volatile
+        var onInitResult: ((Boolean) -> Unit)? = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            ScreenCaptureHelper.release()
-            stopForegroundCompat()
-            stopSelf()
+        if (intent == null || intent.action == ACTION_STOP) {
+            if (intent?.action == ACTION_STOP || !ScreenCaptureHelper.isReady) {
+                ScreenCaptureHelper.release()
+                stopForegroundCompat()
+                stopSelf()
+            }
+            onInitResult?.invoke(false)
             return START_NOT_STICKY
         }
 
@@ -43,17 +49,23 @@ class ScreenCaptureService : Service() {
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        } else {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-            ?: Activity.RESULT_CANCELED
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
-        val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
-        if (resultCode == Activity.RESULT_OK && data != null) {
+        val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
+        val ok = if (resultCode == Activity.RESULT_OK && data != null) {
             ScreenCaptureHelper.init(applicationContext, resultCode, data)
+        } else {
+            false
         }
+        if (!ok) {
+            stopForegroundCompat()
+            stopSelf()
+        }
+        onInitResult?.invoke(ok)
         return START_NOT_STICKY
     }
 
