@@ -54,11 +54,14 @@ class _HomePageState extends State<HomePage>
   final scheduler = AutoScheduler();
   final gameEngine = GameEngine();
 
+  String? _customOverlayStatus;
+
   Future<void> _syncOverlayStatus() async {
     final text = _autoBusy
-        ? (scheduler.activeTask != null
-            ? 'Đang chạy: ${scheduler.activeTask}'
-            : 'Đang đăng nhập...')
+        ? (_customOverlayStatus ??
+            (scheduler.activeTask != null
+                ? 'Đang chạy: ${scheduler.activeTask}'
+                : 'Đang đăng nhập...'))
         : (_autoMessage ?? 'Sẵn sàng');
     try {
       await channel.invokeMethod('updateOverlayStatus', {
@@ -75,6 +78,8 @@ class _HomePageState extends State<HomePage>
         _prisonMode = scheduler.prisonMode;
         _sitPhuConfig = scheduler.sitPhuConfig;
         _sitInstitutesConfig = scheduler.sitInstitutesConfig;
+        _nhatKyConfig = scheduler.nhatKyConfig;
+        _nhatKyRetainerController.text = _nhatKyConfig.designatedRetainer;
       });
     }
   }
@@ -82,12 +87,69 @@ class _HomePageState extends State<HomePage>
   void stopAuto() {
     gameEngine.stop();
     scheduler.stop();
+    _customOverlayStatus = null;
     _syncOverlayStatus();
     if (mounted) setState(() {});
   }
 
   bool _autoBusy = false;
   String? _autoMessage;
+
+  Future<void> _startOverlaySeatSearch(String query) async {
+    if (_autoBusy || !accessibilityEnabled) {
+      if (!accessibilityEnabled && mounted) {
+        setState(() => _autoMessage = 'Hãy bật Trợ năng trước khi tìm vị trí.');
+        _syncOverlayStatus();
+      }
+      return;
+    }
+    setState(() {
+      _autoBusy = true;
+      _customOverlayStatus = 'Đang tìm: $query...';
+      _autoMessage = null;
+    });
+    _syncOverlayStatus();
+    gameEngine.reset();
+    try {
+      await checkScreenCapturePermission();
+      if (needsScreenCapturePermission) {
+        final granted = await channel.invokeMethod<bool>(
+              'requestScreenCapturePermission',
+            ) ??
+            false;
+        await checkScreenCapturePermission();
+        if (!granted || needsScreenCapturePermission) {
+          if (mounted) {
+            setState(() => _autoMessage =
+                'Cần cấp quyền chụp màn hình để tìm trên Android dưới 11.');
+          }
+          return;
+        }
+      }
+      if (!await gameEngine.openGame()) {
+        if (mounted) setState(() => _autoMessage = 'Không mở được game.');
+        return;
+      }
+      final result = await gameEngine.findQuanPhuSeatLocation(
+        query,
+        onProgress: (progress) {
+          _customOverlayStatus = progress;
+          _syncOverlayStatus();
+        },
+      );
+      if (mounted) {
+        setState(() => _autoMessage = result);
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _autoMessage = 'Lỗi tìm vị trí: $error');
+      }
+    } finally {
+      _customOverlayStatus = null;
+      if (mounted) setState(() => _autoBusy = false);
+      _syncOverlayStatus();
+    }
+  }
 
   Future<void> _startAuto() async {
     if (_autoBusy || !accessibilityEnabled) return;
@@ -116,6 +178,7 @@ class _HomePageState extends State<HomePage>
       'Trưng thu quan phủ',
       'Tự ngồi phủ',
       'Tự ngồi quan/thư/thương',
+      'Nhất kỵ đương thiên',
     };
     if (!supported.containsAll(selectedTasks)) {
       setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
@@ -176,7 +239,8 @@ class _HomePageState extends State<HomePage>
               setState(() => _autoMessage = issue);
             }
             return outcome;
-          } on Exception {
+          } on Object catch (error) {
+            gameEngine.loginIssue ??= 'Lỗi đăng nhập: $error';
             return TaskOutcome.uncertain;
           }
         },
@@ -278,17 +342,29 @@ class _HomePageState extends State<HomePage>
             config: scheduler.sitInstitutesConfig,
             tapGameBack: gameEngine.tapGameBack,
           ),
+          'Nhất kỵ đương thiên' => gameEngine.runNhatKyDuongThien(
+            config: scheduler.nhatKyConfig,
+            tapGameBack: gameEngine.tapGameBack,
+          ),
           _ => throw StateError('Unsupported task: $task'),
             };
-          } on Exception {
+          } on Object catch (error) {
+            gameEngine.loginIssue ??= 'Lỗi tác vụ $task: $error';
             return (outcome: TaskOutcome.uncertain, confirmedAttempts: 0);
           }
         },
-        recoverAfterFailure: () => gameEngine.recoverToEstate(
-          tapGameBack: gameEngine.tapGameBack,
-          closeDialog: gameEngine.closeModalDialog,
-          muteNotice: gameEngine.muteEstateNotice,
-        ),
+        recoverAfterFailure: () async {
+          try {
+            return await gameEngine.recoverToEstate(
+              tapGameBack: gameEngine.tapGameBack,
+              closeDialog: gameEngine.closeModalDialog,
+              muteNotice: gameEngine.muteEstateNotice,
+            );
+          } on Object catch (error) {
+            gameEngine.loginIssue ??= 'Lỗi khôi phục Phủ trạch: $error';
+            return false;
+          }
+        },
         onUpdate: () {
           if (scheduler.activeTask != null) lastTask = scheduler.activeTask;
           if (scheduler.activeProfile != null) {
@@ -317,11 +393,13 @@ class _HomePageState extends State<HomePage>
               'Tạm dừng ở ${lastProfile ?? 'tài khoản'} (${lastTask ?? 'tác vụ'}): chưa xác nhận được màn hình.';
         });
       }
-    } on Exception {
+    } on Object catch (error) {
       if (mounted) {
+        final issue = gameEngine.loginIssue?.trim();
         setState(() {
-          _autoMessage = gameEngine.loginIssue ??
-              'Dừng AUTO vì không xác nhận được màn hình.';
+          _autoMessage = issue == null || issue.isEmpty
+              ? 'Dừng AUTO: $error'
+              : '$issue ($error)';
         });
       }
     } finally {
@@ -499,6 +577,7 @@ class _HomePageState extends State<HomePage>
     'Trưng thu quan phủ': false,
     'Tự ngồi phủ': false,
     'Tự ngồi quan/thư/thương': false,
+    'Nhất kỵ đương thiên': false,
   };
 
   final _attemptInputs = {
@@ -510,9 +589,17 @@ class _HomePageState extends State<HomePage>
   AutoSitPhuConfig _sitPhuConfig = const AutoSitPhuConfig();
   AutoSitInstitutesConfig _sitInstitutesConfig =
       const AutoSitInstitutesConfig();
+  NhatKyConfig _nhatKyConfig = const NhatKyConfig();
+  final _nhatKyRetainerController = TextEditingController();
   final Map<InstituteBranch, TextEditingController> _instituteAccInputs = {
     for (final branch in InstituteBranch.values) branch: TextEditingController(),
   };
+
+  Future<void> _saveNhatKy(NhatKyConfig next) async {
+    setState(() => _nhatKyConfig = next);
+    scheduler.nhatKyConfig = next;
+    await scheduler.save();
+  }
 
   Future<void> _saveSitPhu(AutoSitPhuConfig next) async {
     setState(() => _sitPhuConfig = next);
@@ -784,6 +871,100 @@ class _HomePageState extends State<HomePage>
     );
   }
 
+  Widget _nhatKySelector() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DropdownButtonFormField<int?>(
+            initialValue: _nhatKyConfig.designatedHallLevel,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Võ trường chỉ định (Nhất kỵ)',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Tự động theo thứ tự', overflow: TextOverflow.ellipsis),
+              ),
+              for (final entry in NhatKyConfig.hallNames.entries)
+                DropdownMenuItem<int?>(
+                  value: entry.key,
+                  child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) => _saveNhatKy(
+              value == null
+                  ? _nhatKyConfig.copyWith(clearDesignatedHallLevel: true)
+                  : _nhatKyConfig.copyWith(designatedHallLevel: value),
+            ),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<NhatKyOrder>(
+            initialValue: _nhatKyConfig.hallOrder,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Chọn võ trường',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              for (final order in NhatKyOrder.values)
+                DropdownMenuItem(
+                  value: order,
+                  child: Text('Võ trường ${order.label.toLowerCase()}',
+                      overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) {
+              if (value != null) {
+                _saveNhatKy(_nhatKyConfig.copyWith(hallOrder: value));
+              }
+            },
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<NhatKyOrder>(
+            initialValue: _nhatKyConfig.retainerOrder,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Chọn môn khách',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              for (final order in NhatKyOrder.values)
+                DropdownMenuItem(
+                  value: order,
+                  child: Text('Tư chất ${order.label.toLowerCase()}',
+                      overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) {
+              if (value != null) {
+                _saveNhatKy(_nhatKyConfig.copyWith(retainerOrder: value));
+              }
+            },
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _nhatKyRetainerController,
+            decoration: const InputDecoration(
+              labelText: 'Môn khách chỉ định (để trống nếu tự chọn)',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            onChanged: (value) => _saveNhatKy(
+              _nhatKyConfig.copyWith(designatedRetainer: value.trim()),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _prisonModeSelector() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -870,6 +1051,8 @@ class _HomePageState extends State<HomePage>
           await _startAuto();
         } else if (cmd == 'stop') {
           stopAuto();
+        } else if (cmd != null && cmd.startsWith('find_seat:')) {
+          await _startOverlaySeatSearch(cmd.substring('find_seat:'.length));
         }
       }
     });
@@ -893,6 +1076,7 @@ class _HomePageState extends State<HomePage>
     for (final controller in _attemptInputs.values) {
       controller.dispose();
     }
+    _nhatKyRetainerController.dispose();
     for (final controller in _instituteAccInputs.values) {
       controller.dispose();
     }
@@ -1230,7 +1414,8 @@ class _HomePageState extends State<HomePage>
                             task.key == 'Thư viện' ||
                             task.key == 'Trưng thu quan phủ' ||
                             task.key == 'Tự ngồi phủ' ||
-                            task.key == 'Tự ngồi quan/thư/thương')
+                            task.key == 'Tự ngồi quan/thư/thương' ||
+                            task.key == 'Nhất kỵ đương thiên')
                         ? const Text('Tùy chọn mới (tự động nhận & ngồi)')
                         : null,
                     value: task.value,
@@ -1246,6 +1431,8 @@ class _HomePageState extends State<HomePage>
                     _sitPhuSelector(),
                   if (task.value && task.key == 'Tự ngồi quan/thư/thương')
                     _sitInstitutesSelector(),
+                  if (task.value && task.key == 'Nhất kỵ đương thiên')
+                    _nhatKySelector(),
                 ],
               ),
             ),

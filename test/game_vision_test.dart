@@ -610,4 +610,55 @@ void main() {
     ]), isTrue);
     expect(taps, [834]);
   });
+
+  test('recoverEstateVisually taps empty sky to clear dark overlay after Thông Báo closes', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var captures = 0;
+    double? tappedX;
+    double? tappedY;
+    List<int> makeDarkFrame() {
+      final frame = img.Image(width: 120, height: 260);
+      img.fill(frame, color: img.ColorRgb8(28, 28, 28));
+      return img.encodePng(frame);
+    }
+
+    List<int> makeEstateFrame() {
+      final frame = img.Image(width: 120, height: 260);
+      img.fill(frame, color: img.ColorRgb8(120, 175, 220));
+      final goldY = (0.078 * frame.height).floor();
+      for (final xf in [0.88, 0.90, 0.94, 0.97]) {
+        frame.setPixelRgb((xf * frame.width).floor(), goldY, 200, 160, 80);
+      }
+      final tabY = (0.95 * frame.height).floor();
+      for (final xf in [0.165, 0.18, 0.235, 0.285]) {
+        frame.setPixelRgb((xf * frame.width).floor(), tabY, 140, 60, 60);
+      }
+      return img.encodePng(frame);
+    }
+
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'captureGame':
+          captures++;
+          return captures == 1 ? makeDarkFrame() : makeEstateFrame();
+        case 'gameGesture':
+          tappedX = (call.arguments['x'] as num).toDouble();
+          tappedY = (call.arguments['y'] as num).toDouble();
+          return true;
+        default:
+          throw StateError(call.method);
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    engine.loginIssue = 'Đã tích ô nhưng chưa đóng được hộp Thông Báo.';
+    final recovered = await engine.recoverEstateVisually();
+    expect(recovered, isTrue);
+    expect(engine.loginIssue, isNull);
+    expect(captures, 2);
+    expect(tappedX, closeTo(66, 2));
+    expect(tappedY, closeTo(96.2, 2));
+  });
 }

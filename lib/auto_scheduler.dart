@@ -205,6 +205,83 @@ class AutoSitInstitutesConfig {
   }
 }
 
+enum NhatKyOrder {
+  weakToStrong('weak_to_strong', 'Từ yếu đến mạnh'),
+  strongToWeak('strong_to_weak', 'Từ mạnh đến yếu');
+
+  const NhatKyOrder(this.id, this.label);
+  final String id;
+  final String label;
+
+  static NhatKyOrder fromId(String? id) => values.firstWhere(
+        (v) => v.id == id,
+        orElse: () => weakToStrong,
+      );
+}
+
+class NhatKyConfig {
+  const NhatKyConfig({
+    this.designatedRetainer = '',
+    this.designatedHallLevel,
+    this.retainerOrder = NhatKyOrder.weakToStrong,
+    this.hallOrder = NhatKyOrder.weakToStrong,
+  });
+
+  final String designatedRetainer;
+  final int? designatedHallLevel;
+  final NhatKyOrder retainerOrder;
+  final NhatKyOrder hallOrder;
+
+  static const hallNames = <int, String>{
+    9: 'Diễn võ trường Cửu Phẩm (Bộ Quân)',
+    8: 'Diễn võ trường Bát Phẩm (Hổ Thương)',
+    7: 'Diễn võ trường Thất Phẩm (Kiện Nhuệ)',
+    6: 'Diễn võ trường Lục Phẩm (Trung Vệ Quân)',
+    5: 'Diễn võ trường Ngũ Phẩm (Cấm Vệ Quân)',
+    4: 'Diễn võ trường Tứ Phẩm',
+    3: 'Diễn võ trường Tam Phẩm',
+    2: 'Diễn võ trường Nhị Phẩm',
+    1: 'Diễn võ trường Nhất Phẩm',
+  };
+
+  NhatKyConfig copyWith({
+    String? designatedRetainer,
+    int? designatedHallLevel,
+    bool clearDesignatedHallLevel = false,
+    NhatKyOrder? retainerOrder,
+    NhatKyOrder? hallOrder,
+  }) =>
+      NhatKyConfig(
+        designatedRetainer: designatedRetainer ?? this.designatedRetainer,
+        designatedHallLevel: clearDesignatedHallLevel
+            ? null
+            : (designatedHallLevel ?? this.designatedHallLevel),
+        retainerOrder: retainerOrder ?? this.retainerOrder,
+        hallOrder: hallOrder ?? this.hallOrder,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'designatedRetainer': designatedRetainer,
+        'designatedHallLevel': designatedHallLevel,
+        'retainerOrder': retainerOrder.id,
+        'hallOrder': hallOrder.id,
+      };
+
+  factory NhatKyConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const NhatKyConfig();
+    final levelRaw = json['designatedHallLevel'];
+    final level = levelRaw is int && levelRaw >= 1 && levelRaw <= 9
+        ? levelRaw
+        : null;
+    return NhatKyConfig(
+      designatedRetainer: (json['designatedRetainer'] as String? ?? '').trim(),
+      designatedHallLevel: level,
+      retainerOrder: NhatKyOrder.fromId(json['retainerOrder'] as String?),
+      hallOrder: NhatKyOrder.fromId(json['hallOrder'] as String?),
+    );
+  }
+}
+
 typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
@@ -229,6 +306,7 @@ class AutoScheduler {
   final Map<String, Map<String, dynamic>> prisonCycle = {};
   AutoSitPhuConfig sitPhuConfig = const AutoSitPhuConfig();
   AutoSitInstitutesConfig sitInstitutesConfig = const AutoSitInstitutesConfig();
+  NhatKyConfig nhatKyConfig = const NhatKyConfig();
   bool running = false;
   bool _busy = false;
   String? activeProfile;
@@ -279,6 +357,11 @@ class AutoScheduler {
           ? Map<String, dynamic>.from(data['sitInstitutesConfig'] as Map)
           : null,
     );
+    nhatKyConfig = NhatKyConfig.fromJson(
+      data['nhatKyConfig'] is Map
+          ? Map<String, dynamic>.from(data['nhatKyConfig'] as Map)
+          : null,
+    );
   }
 
   Future<void> save() async {
@@ -297,6 +380,7 @@ class AutoScheduler {
       'prisonCycle': prisonCycle,
       'sitPhuConfig': sitPhuConfig.toJson(),
       'sitInstitutesConfig': sitInstitutesConfig.toJson(),
+      'nhatKyConfig': nhatKyConfig.toJson(),
     }));
     if (!ok) throw StateError('Cannot save progress');
   }

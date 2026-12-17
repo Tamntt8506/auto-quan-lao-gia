@@ -262,11 +262,11 @@ extension GameVision on GameEngine {
     }).length;
     final sky = [0.23, 0.35, 0.45, 0.55, 0.65, 0.75].where((x) {
       final p = _at(screen, x, 0.34);
-      return p.b > 185 && p.b - p.r > 25 && p.g > 145;
+      return p.b > 185 && p.b - p.r >= 15 && p.g > 145;
     }).length;
     final estateTab = [0.165, 0.18, 0.235, 0.285].where((x) {
       final p = _at(screen, x, 0.95);
-      return p.r > 65 && p.r - p.g > 26 && p.r - p.b > 26;
+      return p.r > 65 && p.r - p.g >= 20 && p.r - p.b >= 24;
     }).length;
     return gold >= 3 && sky >= 4 && estateTab >= 3;
   }
@@ -300,7 +300,20 @@ extension GameVision on GameEngine {
         frame, 'estate_notice_title', const Rect.fromLTRB(0.28, 0.11, 0.72, 0.28),
       );
       if (title == null && !noticeByColor) {
-        return await _estateExit(frame) != null;
+        if (await _estateExit(frame) != null) {
+          loginIssue = null;
+          return true;
+        }
+        loginIssue = 'Đã đóng Thông Báo nhưng chưa xác nhận được giao diện Phủ trạch.';
+        if (attempt + 1 < 4) {
+          // Tap empty blue sky (below row-2 event icons) to clear dark overlay over Phủ Trạch.
+          if (!await gameGesture(frame.width * 0.55, frame.height * 0.37)) {
+            return false;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 650));
+          continue;
+        }
+        return false;
       }
       final close = await _findEstateImage(
         frame, 'estate_notice_close', const Rect.fromLTRB(0.80, 0.14, 1, 0.34),

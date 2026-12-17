@@ -131,10 +131,12 @@ class GameEngine {
     'tham hoi': [RegExp(r'^s?th[ao]?m\s*h[o0][ij]?$')],
     'xuat phu': [RegExp(r'^xuat\s*ph[uv]$')],
     've phu': [RegExp(r'^ve\s*ph[uv]$')],
-    'su tiet quan phu': [RegExp(r'^su\s*tiet\s*quan\s*ph[uv]$')],
+    'su tiet quan phu': [RegExp(r'^(?:su|s[uv]?)\s*tiet\s*quan\s*ph[uv]$')],
     'quan phu': [RegExp(r'^quan\s*ph[uv]$')],
     'su tiet': [RegExp(r'^su\s*tiet$')],
     'thong tin cu diem': [RegExp(r'^thong\s*tin\s*cu\s*diem$')],
+    'phu ban': [RegExp(r'^ph[uv]\s*b[ao]n$')],
+    'nhat ky duong thien': [RegExp(r'^nh[ao]t\s*k[yv]\s*duong\s*thien$')],
   };
 
   String _compactFold(String text) =>
@@ -234,6 +236,7 @@ class GameEngine {
         _isServerListDialog(items) ||
         _isVersionChangelog(items) ||
         _isEstateNotice(items) ||
+        _isEstateReminder(items) ||
         _isFortunePacket(items) ||
         _isFortuneDisableConfirm(items) ||
         _isSessionReconnectDialog(items) ||
@@ -281,6 +284,7 @@ class GameEngine {
               _isEstateHome(items) ||
               _isVersionChangelog(items) ||
               _isEstateNotice(items) ||
+              _isEstateReminder(items) ||
               _isFortunePacket(items) ||
               _isFortuneDisableConfirm(items),
         );
@@ -306,6 +310,7 @@ class GameEngine {
     }
     if (_isVersionChangelog(screen) ||
         _isEstateNotice(screen) ||
+        _isEstateReminder(screen) ||
         _isFortunePacket(screen) ||
         _isFortuneDisableConfirm(screen)) {
       screen = await _waitForEstate(initial: screen, muteNotice: muteEstateNotice);
@@ -710,6 +715,29 @@ class GameEngine {
             .hasMatch(foldVietnamese(item.text)));
   }
 
+  bool _isEstateReminder(List<GameText> screen) =>
+      !_hasLabels(screen, ['Đang tải']) &&
+      !_isEstateNotice(screen) &&
+      !_isPrisonRenownReminder(screen) &&
+      !_isFortuneDisableConfirm(screen) &&
+      !_isSessionReconnectDialog(screen) &&
+      !_isNetworkRetryDialog(screen) &&
+      !_isReturnToServerDialog(screen) &&
+      !_isExitGameDialog(screen) &&
+      !_hasLabels(screen, ['Xác nhận']) &&
+      !_hasLabels(screen, ['Hủy']) &&
+      !_hasLabels(screen, ['Đến Ải']) &&
+      (screen.any(
+            (item) =>
+                !item.text.contains(':') && matchesText(item.text, 'nhắc nhở'),
+          ) ||
+          screen.any(
+            (item) =>
+                containsText(item.text, 'chuong kinh') ||
+                containsText(item.text, 'ky nay sap ket thuc') ||
+                containsText(item.text, 'dem nguoc ket thuc'),
+          ));
+
   bool _isFortunePacket(List<GameText> screen) =>
       _hasLabels(screen, ['Bát Phương Lai Tài']) ||
       screen.any((item) => containsText(item.text, 'tiền ít, vừa đủ giả giàu')) ||
@@ -723,6 +751,8 @@ class GameEngine {
       _hasLabels(screen, ['Xác nhận']) &&
       screen.any((item) =>
           containsText(item.text, 'mạng của đại nhân không tốt') ||
+          containsText(item.text, 'kết nối mạng thất bại') ||
+          containsText(item.text, 'hãy đăng nhập lại') ||
           containsText(item.text, 'đăng nhập lại game') ||
           containsText(item.text, 'vui lòng đăng nhập lại'));
 
@@ -771,19 +801,30 @@ class GameEngine {
   }
 
   bool _isEstateHome(List<GameText> screen) {
-    if (_isReturnToServerDialog(screen) ||
+    if (_hasLabels(screen, ['Đang tải']) ||
+        _isReturnToServerDialog(screen) ||
         _isExitGameDialog(screen) ||
         _isServerListDialog(screen) ||
         _isVersionChangelog(screen) ||
         _isEstateNotice(screen) ||
+        _isEstateReminder(screen) ||
         _isFortunePacket(screen) ||
         _isFortuneDisableConfirm(screen) ||
         _isSessionReconnectDialog(screen) ||
         _isNetworkRetryDialog(screen) ||
-        _hasLabels(screen, ['Về Phủ'])) {
+        _hasLabels(screen, ['Về Phủ']) ||
+        screen.any((item) =>
+            matchesText(item.text, 'nội các') ||
+            matchesText(item.text, 'triều hội') ||
+            matchesText(item.text, 'quán trà vui vẻ') ||
+            matchesText(item.text, 'yến tiệc') ||
+            matchesText(item.text, 'lăng yên các'))) {
       return false;
     }
-    if (_hasLabels(screen, ['Xuất Phủ', 'Phủ Trạch'])) return true;
+    if (_hasLabels(screen, ['Xuất Phủ']) &&
+        screen.any((item) => containsText(item.text, 'phủ trạch'))) {
+      return true;
+    }
     const footerLabels = [
       'Môn Khách',
       'Phủ Trạch',
@@ -808,6 +849,7 @@ class GameEngine {
     if (footerBandMatch) return true;
     const estateCues = [
       'Sư gia',
+      'Sư Ga',
       'Hoa An',
       'Tri Kỷ',
       'Hài Nhi',
@@ -818,8 +860,13 @@ class GameEngine {
       'chờ xử lý',
       'gió lớn rồi',
       'chính vụ đợi',
+      'tăng cấp môn khách',
     ];
-    return _hasLabels(screen, ['Môn Khách', 'Phủ Trạch', 'Kinh Thành']) &&
+    final hasMergedFooter = screen.any((item) =>
+        containsText(item.text, 'môn khách') &&
+        containsText(item.text, 'phủ trạch'));
+    return (hasMergedFooter ||
+            _hasLabels(screen, ['Môn Khách', 'Phủ Trạch', 'Kinh Thành'])) &&
         estateCues.any(
           (cue) => screen.any((item) => containsText(item.text, cue)),
         );
@@ -834,6 +881,7 @@ class GameEngine {
         estate(items) ||
         _isVersionChangelog(items) ||
         _isEstateNotice(items) ||
+        _isEstateReminder(items) ||
         _isFortunePacket(items) ||
         _isFortuneDisableConfirm(items);
     var screen = initial ??
@@ -841,11 +889,12 @@ class GameEngine {
           estateOrPopup,
           timeout: const Duration(seconds: 24),
         );
-    // Several version slides, notices, or Thần Tài packets can be queued.
+    // Several version slides, notices, reminders, or Thần Tài packets can be queued.
     for (var attempt = 0;
         !cancelled &&
             (_isVersionChangelog(screen) ||
                 _isEstateNotice(screen) ||
+                _isEstateReminder(screen) ||
                 _isFortunePacket(screen) ||
                 _isFortuneDisableConfirm(screen));
         attempt++) {
@@ -906,6 +955,34 @@ class GameEngine {
         screen = await _waitForScreen(estateOrPopup);
         continue;
       }
+      if (_isEstateReminder(screen)) {
+        loginIssue = 'Đang chạm vùng trống để đóng bảng Nhắc nhở.';
+        final anchor = screen
+                .where((item) => matchesText(item.text, 'nhắc nhở'))
+                .firstOrNull ??
+            screen.firstWhere(
+              (item) =>
+                  containsText(item.text, 'chuong kinh') ||
+                  containsText(item.text, 'ky nay sap ket thuc') ||
+                  containsText(item.text, 'dem nguoc ket thuc'),
+            );
+        final exit = screen
+            .where((item) => matchesText(item.text, 'xuất phủ'))
+            .firstOrNull;
+        final maxRight =
+            screen.map((item) => item.right).reduce((a, b) => a > b ? a : b);
+        final width = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (anchor.x > maxRight * 0.35 ? anchor.x * 2 : maxRight);
+        final tapX = width > 0 ? width * 0.55 : anchor.x;
+        final tapY = exit != null && anchor.y > exit.y
+            ? exit.y + (anchor.y - exit.y) * 0.72
+            : (anchor.y > 220 ? anchor.y * 0.78 : anchor.y + 180);
+        if (!await gameGesture(tapX, tapY)) return [];
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        screen = await _waitForScreen(estateOrPopup);
+        continue;
+      }
 
       loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
       final title = screen.where((item) => matchesText(item.text, 'thông báo')).singleOrNull;
@@ -949,7 +1026,11 @@ class GameEngine {
       await Future<void>.delayed(const Duration(milliseconds: 650));
       screen = await _waitForScreen(estateOrPopup);
     }
-    return !cancelled && estate(screen) ? screen : [];
+    if (!cancelled && estate(screen)) {
+      loginIssue = null;
+      return screen;
+    }
+    return [];
   }
 
   Future<bool> tapAccountFormSubmit(List<GameText> screen) async {
@@ -2858,7 +2939,13 @@ class GameEngine {
           matchesText(item.text, 'Sứ Tiết Quan Phủ') ||
           matchesText(item.text, 'Sứ Tiết') ||
           matchesText(item.text, 'Quan Phủ') ||
-          matchesText(item.text, 'Thông tin cứ điểm')) &&
+          matchesText(item.text, 'Quan Viện') ||
+          (matchesText(item.text, 'Thư Viện') &&
+              !_hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) ||
+          matchesText(item.text, 'Thương Viện') ||
+          matchesText(item.text, 'Thông tin cứ điểm') ||
+          containsText(item.text, 'phủ hiện tại') ||
+          containsText(item.text, 'lực hành động')) &&
       !_isEstateHome(screen);
 
   bool _hasQuanPhuSpendGuard(List<GameText> screen) => screen.any((item) {
@@ -2894,12 +2981,130 @@ class GameEngine {
   }
 
   Future<List<GameText>> _openQuanPhuEnvoy() async {
+    Future<List<GameText>> safeScan() => _waitForScreen(
+      (items) => items.isNotEmpty,
+      timeout: const Duration(seconds: 4),
+    );
+    var screen = await safeScan();
+    if (_isQuanPhuScreen(screen)) return screen;
+    if (!_isEstateHome(screen) &&
+        (_hasLabels(screen, ['Về Phủ']) || _hasLabels(screen, ['Kinh Thành']))) {
+      final tapped = await tapRecognizedText(screen, 'Về Phủ') ||
+          await gameGesture(655, 115);
+      if (tapped) {
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        screen = await _waitForScreen(_isEstateHome, timeout: const Duration(seconds: 4));
+      }
+    }
+
+    if (_isEstateHome(screen)) {
+      ({double x, double y})? findEnvoyPoint(List<GameText> items) {
+        for (final target in const ['Sứ Tiết Quan Phủ', 'Sứ Tiết']) {
+          final hits = _resolveLabelMatches(items, target);
+          if (hits.isNotEmpty) {
+            final h = hits.first;
+            return (x: h.tapX, y: h.tapY - h.item.height * 2.2);
+          }
+        }
+        final fuzzy = items.where((item) {
+          if (item.y < 500 || item.y > 1400) return false;
+          final f = foldVietnamese(item.text);
+          return RegExp(r't[ij]et.*quan\s*ph|quan\s*ph[uv]|(?:su|si)\s*t[ij]et')
+              .hasMatch(f);
+        }).toList();
+        if (fuzzy.isNotEmpty) {
+          final h = fuzzy.first;
+          return (x: h.x, y: h.y - h.height * 2.2);
+        }
+        // Sứ Tiết Quan Phủ stands right beside Trận Chí Tôn / Học Sĩ Đường on the left side.
+        if (_hasLabels(items, ['Trận Chí Tôn']) ||
+            _hasLabels(items, ['Học Sĩ Đường']) ||
+            items.any((i) =>
+                containsText(i.text, 'tran chi ton') ||
+                containsText(i.text, 'hoc si duong') ||
+                containsText(i.text, 'mat bao'))) {
+          final maxR = items.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+          final maxY = items.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+          final w = maxR > 540 ? maxR * 1.04 : 720.0;
+          final h = maxY > 1200 ? maxY * 1.08 : 1610.0;
+          return (x: w * 0.78, y: h * 0.60);
+        }
+        return null;
+      }
+
+      var pt = findEnvoyPoint(screen);
+      if (pt == null) {
+        final exit = screen
+            .where((item) => matchesText(item.text, 'xuất phủ'))
+            .firstOrNull;
+        final footer = screen
+            .where((item) => matchesText(item.text, 'phủ trạch'))
+            .lastOrNull;
+        final screenW = exit != null && exit.right > 0 ? exit.right * 1.02 : 720.0;
+        final panY = exit != null && footer != null
+            ? exit.y + (footer.y - exit.y) * 0.35
+            : 605.0;
+        for (var i = 0; i < 3 && !cancelled; i++) {
+          if (!await gameGesture(
+            screenW * 0.16,
+            panY,
+            endX: screenW * 0.86,
+            endY: panY,
+            durationMs: 360,
+          )) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          screen = await safeScan();
+          if (_hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) break;
+          pt = findEnvoyPoint(screen);
+          if (pt != null) break;
+        }
+      }
+
+      if (pt != null && !_hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) {
+        final candidates = <({double x, double y})>[
+          pt,
+          (x: pt.x, y: pt.y + 70),
+        ];
+        for (final cand in candidates) {
+          if (cancelled || !await gameGesture(cand.x, cand.y)) continue;
+          final opened = await _waitForScreen(
+            _isQuanPhuScreen,
+            timeout: const Duration(seconds: 4),
+          );
+          if (opened.isNotEmpty) return opened;
+        }
+      }
+    }
+
     final opened = await _openCityTask(
       'Sứ Tiết Quan Phủ',
       aliases: const ['Sứ Tiết', 'Quan Phủ'],
     );
     if (!opened) return [];
     return _waitForScreen(_isQuanPhuScreen);
+  }
+
+  Future<bool> _returnFromQuanPhu(Future<bool> Function() tapGameBack) async {
+    for (var step = 0; step < 3 && !cancelled; step++) {
+      if (!await tapGameBack()) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final screen = await _waitForScreen(
+        (items) =>
+            _isEstateHome(items) ||
+            _hasLabels(items, ['Về Phủ', 'Kinh Thành']) ||
+            _isQuanPhuScreen(items),
+        timeout: const Duration(seconds: 4),
+      );
+      if (_isEstateHome(screen)) return true;
+      if (_hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) {
+        return await tapRecognizedText(screen, 'Về Phủ') &&
+            (await _waitForScreen(_isEstateHome)).isNotEmpty;
+      }
+      if (!_isQuanPhuScreen(screen)) break;
+    }
+    return false;
   }
 
   Future<bool> _dismissQuanPhuReward(List<GameText> screen) async {
@@ -2929,7 +3134,8 @@ class GameEngine {
     final infoBtns = envoy
         .where((item) =>
             matchesText(item.text, 'Thông tin cứ điểm') ||
-            containsText(item.text, 'thông tin cứ điểm'))
+            containsText(item.text, 'thông tin cứ điểm') ||
+            containsText(item.text, 'cứ điểm'))
         .toList();
     if (infoBtns.isEmpty ||
         !await gameGesture(infoBtns.first.x, infoBtns.first.y)) {
@@ -2989,23 +3195,8 @@ class GameEngine {
       if (foldVietnamese(btn.text) == 'thu thap nhanh') break;
     }
 
-    // Close Thông tin cứ điểm popup (if still open) then return to Phủ Trạch.
-    if (!await tapGameBack()) return uncertain();
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    final maybeEnvoy = await _waitForScreen(
-      (items) => _isQuanPhuScreen(items) || _hasLabels(items, ['Về Phủ', 'Kinh Thành']),
-      timeout: const Duration(seconds: 4),
-    );
-    if (_isQuanPhuScreen(maybeEnvoy) && !_hasLabels(maybeEnvoy, ['Về Phủ', 'Kinh Thành'])) {
-      if (!await _returnFromCityTask(tapGameBack)) return uncertain();
-    } else if (_hasLabels(maybeEnvoy, ['Về Phủ', 'Kinh Thành'])) {
-      if (!await tapRecognizedText(maybeEnvoy, 'Về Phủ') ||
-          (await _waitForScreen(_isEstateHome)).isEmpty) {
-        return uncertain();
-      }
-    } else {
-      return uncertain();
-    }
+    // Close Thông tin cứ điểm popup (if still open) then return cleanly to Phủ Trạch.
+    if (!await _returnFromQuanPhu(tapGameBack)) return uncertain();
 
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
@@ -3192,11 +3383,579 @@ class GameEngine {
     if (res.error) return uncertain();
     if (res.seated) count = 1;
 
-    if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+    if (!await _returnFromQuanPhu(tapGameBack)) return uncertain();
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
       confirmedAttempts: count,
     );
+  }
+
+  /// Finds the seat locations of an enemy or ally across Quan Phủ / Quan / Thư / Thương.
+  Future<String> findQuanPhuSeatLocation(
+    String rawQuery, {
+    void Function(String)? onProgress,
+  }) async {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return 'Nhập tên acc cần tìm trong Quan Phủ.';
+    final foldedQuery = foldVietnamese(trimmed);
+    final compactQuery = _compactFold(trimmed);
+    if (compactQuery.isEmpty) return 'Tên acc không hợp lệ.';
+
+    bool matchesQuery(String candidate) {
+      final f = foldVietnamese(candidate);
+      if (f.contains(foldedQuery)) return true;
+      return compactQuery.length >= 2 && _compactFold(candidate).contains(compactQuery);
+    }
+
+    var screen = await _waitForScreen(
+      (items) => items.isNotEmpty,
+      timeout: const Duration(seconds: 4),
+    );
+    if (cancelled) return 'Đã dừng tìm kiếm.';
+
+    ({double width, double height}) boundsOf(List<GameText> items) {
+      if (items.isEmpty) return (width: 720.0, height: 1610.0);
+      final maxR = items.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+      final maxY = items.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+      return (
+        width: maxR > 540 ? maxR * 1.04 : 720.0,
+        height: maxY > 1200 ? maxY * 1.08 : 1610.0,
+      );
+    }
+
+    bool hasRootBranchTabs(List<GameText> items) {
+      final b = boundsOf(items);
+      return items.any(
+        (i) =>
+            i.y > b.height * 0.78 &&
+            (matchesText(i.text, 'thương viện') ||
+                matchesText(i.text, 'thư viện') ||
+                matchesText(i.text, 'quan viện')),
+      );
+    }
+
+    Future<List<GameText>> ensureRootQuanPhu(List<GameText> current) async {
+      var cur = current;
+      for (var back = 0; back < 2 && !hasRootBranchTabs(cur) && !cancelled; back++) {
+        final b = boundsOf(cur);
+        await gameGesture(b.width * 0.92, b.height * 0.068);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final refreshed = await _waitForScreen(
+          _isQuanPhuScreen,
+          timeout: const Duration(seconds: 4),
+        );
+        if (refreshed.isEmpty) break;
+        cur = refreshed;
+      }
+      return cur;
+    }
+
+    if (!_isQuanPhuScreen(screen)) {
+      onProgress?.call('Đang mở Sứ Tiết Quan Phủ...');
+      screen = await _openQuanPhuEnvoy();
+      if (screen.isEmpty) {
+        return 'Không mở được Sứ Tiết Quan Phủ.';
+      }
+    } else {
+      screen = await ensureRootQuanPhu(screen);
+    }
+
+    final foundByBranch = <String, Set<({int? row, int col, bool centerRow1})>>{};
+    final foundOrder = <String>[];
+
+    List<String> formatSummaryParts() {
+      final parts = <String>[];
+      for (final branch in foundOrder) {
+        final seats = foundByBranch[branch];
+        if (seats == null || seats.isEmpty) continue;
+        final singles = <String>[];
+        final rowsPresent = <int>{};
+        final seatsByRow = <int, List<int>>{};
+        for (final s in seats) {
+          if (branch == 'Phủ' && s.centerRow1) {
+            singles.add('Phủ dòng 1');
+          } else if (s.row == null) {
+            singles.add('$branch cột ${s.col}');
+          } else {
+            rowsPresent.add(s.row!);
+            (seatsByRow[s.row!] ??= []).add(s.col);
+          }
+        }
+        final sortedRows = rowsPresent.toList()..sort();
+        var i = 0;
+        while (i < sortedRows.length) {
+          final start = sortedRows[i];
+          var end = start;
+          while (i + 1 < sortedRows.length && sortedRows[i + 1] == end + 1) {
+            i++;
+            end = sortedRows[i];
+          }
+          if (end - start >= 1) {
+            parts.add('$branch dòng $start đến $end');
+          } else {
+            final cols = (seatsByRow[start]!..sort()).toSet().toList();
+            for (final c in cols) {
+              parts.add('$branch $start.$c');
+            }
+          }
+          i++;
+        }
+        parts.addAll(singles);
+      }
+      return parts;
+    }
+
+    ({int? row, int col, bool centerRow1}) locateSeat(
+      String shortBranch,
+      List<GameText> items,
+      GameText match,
+      double width,
+    ) {
+      final floorNums = items.where((item) {
+        if (item.x > width * 0.14) return false;
+        final t = item.text.trim();
+        final n = int.tryParse(t);
+        return n != null && n >= 1 && n <= 9999;
+      }).toList()
+        ..sort((a, b) => (a.y - match.y).abs().compareTo((b.y - match.y).abs()));
+      var row = floorNums.isNotEmpty ? int.parse(floorNums.first.text.trim()) : null;
+      // Row 1 palace (Tử Cấm Thành) has its nameplate well above tiny margin label "2" when "1" is missed.
+      if (shortBranch == 'Phủ' &&
+          row == 2 &&
+          floorNums.first.y - match.y > 120) {
+        row = 1;
+      }
+      final frac = width > 0 ? (match.x / width) : 0.5;
+      final col = frac < 0.275
+          ? 1
+          : (frac < 0.50 ? 2 : (frac < 0.725 ? 3 : 4));
+      final centerRow1 = shortBranch == 'Phủ' && row == 1 && frac >= 0.34 && frac <= 0.66;
+      return (row: row, col: col, centerRow1: centerRow1);
+    }
+
+    List<GameText> findCellHits(
+      List<GameText> items,
+      double width,
+      double height,
+    ) {
+      final body = items.where((item) {
+        if (item.y < height * 0.17 || item.y > height * 0.86) return false;
+        if (matchesText(item.text, 'tlqlg')) return false;
+        return true;
+      }).toList();
+      final hits = <GameText>[];
+      final seenKeys = <String>{};
+      for (var i = 0; i < body.length; i++) {
+        final a = body[i];
+        var matched = matchesQuery(a.text);
+        if (!matched) {
+          for (var j = 0; j < body.length; j++) {
+            if (i == j) continue;
+            final b = body[j];
+            if ((b.x - a.x).abs() <= width * 0.12 &&
+                b.y > a.y &&
+                (b.y - a.y) <= a.height * 2.4) {
+              final noHyphen = '${a.text.trim().replaceAll(RegExp(r'-\s*$'), '')}${b.text.trim()}';
+              final spaced = '${a.text.trim()} ${b.text.trim()}';
+              if (matchesQuery(noHyphen) || matchesQuery(spaced)) {
+                matched = true;
+                break;
+              }
+            }
+          }
+        }
+        if (matched) {
+          final key = '${a.x.round()}:${a.y.round()}';
+          if (seenKeys.add(key)) hits.add(a);
+        }
+      }
+      return hits;
+    }
+
+    Future<void> scanCurrentGrid(
+      String shortBranch,
+      String scanLabel, {
+      int maxSwipes = 5,
+    }) async {
+      var prevSig = '';
+      for (var swipe = 0; swipe <= maxSwipes && !cancelled; swipe++) {
+        final items = await scan();
+        if (items.isEmpty) break;
+        final b = boundsOf(items);
+        final bodyHits = findCellHits(items, b.width, b.height);
+
+        var addedAny = false;
+        for (final hit in bodyHits) {
+          final seat = locateSeat(shortBranch, items, hit, b.width);
+          final set = foundByBranch.putIfAbsent(shortBranch, () {
+            foundOrder.add(shortBranch);
+            return <({int? row, int col, bool centerRow1})>{};
+          });
+          if (set.add(seat)) addedAny = true;
+        }
+        if (addedAny) {
+          onProgress?.call('$trimmed: ${formatSummaryParts().join(", ")}');
+        }
+
+        final sig = items
+            .where((i) => i.y >= b.height * 0.25 && i.y <= b.height * 0.85)
+            .map((i) => i.text)
+            .take(12)
+            .join('|');
+        if (swipe > 0 && sig == prevSig) break;
+        prevSig = sig;
+        if (swipe < maxSwipes && !cancelled) {
+          final cur = formatSummaryParts();
+          onProgress?.call(
+            cur.isEmpty
+                ? 'Đang quét "$trimmed" ở $scanLabel (${swipe + 1}/$maxSwipes)...'
+                : '$trimmed: ${cur.join(", ")} · Quét $scanLabel...',
+          );
+          if (!await gameGesture(
+            b.width * 0.50,
+            b.height * 0.72,
+            endX: b.width * 0.50,
+            endY: b.height * 0.30,
+            durationMs: 360,
+            holdAtEnd: true,
+          )) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+        }
+      }
+    }
+
+    Future<void> scanBranch(
+      String shortBranch,
+      String scanLabel,
+      List<String> tiers, {
+      int maxSwipesPerTier = 5,
+    }) async {
+      await scanCurrentGrid(shortBranch, scanLabel, maxSwipes: 3);
+      if (cancelled || tiers.length <= 1) return;
+
+      final probe = await scan();
+      if (probe.isEmpty) return;
+      final b = boundsOf(probe);
+      for (final tier in tiers.skip(1)) {
+        if (cancelled) break;
+        if (!await gameGesture(b.width * 0.84, b.height * 0.178)) break;
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        final ddScreen = await scan();
+        final ddItems = ddScreen.where((item) {
+          return item.x >= b.width * 0.65 &&
+              item.y >= b.height * 0.19 &&
+              item.y <= b.height * 0.56;
+        }).toList();
+        final hasDropdown = _hasLabels(ddScreen, ['Vượt qua số tầng']) ||
+            ddItems.where((i) => containsText(i.text, 'cấp ')).length >= 2;
+        if (!hasDropdown) break;
+
+        final match = ddItems.where((i) => matchesText(i.text, tier) || containsText(i.text, tier)).toList();
+        if (match.isEmpty) {
+          // Close dropdown safely by tapping non-interactive title banner (never [+] Lực hành động).
+          await gameGesture(b.width * 0.50, b.height * 0.068);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          continue;
+        }
+        onProgress?.call('Đang quét "$trimmed" ở $tier...');
+        if (!await gameGesture(match.first.x, match.first.y)) break;
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        await scanCurrentGrid(shortBranch, tier, maxSwipes: maxSwipesPerTier);
+      }
+    }
+
+    onProgress?.call('Đang tìm "$trimmed" ở Phủ...');
+    await scanBranch(
+      'Phủ',
+      'Phủ Đệ',
+      const [
+        'Tử Cấm Thành',
+        'Cung Điện',
+        'Vương Phủ',
+        'Phủ Đệ cấp 1',
+        'Phủ Đệ cấp 2',
+        'Phủ Đệ cấp 3',
+        'Phủ Đệ cấp 4',
+      ],
+      maxSwipesPerTier: 5,
+    );
+
+    const branches = <({String shortName, String label, double fallbackX})>[
+      (shortName: 'Quan', label: 'Quan Viện', fallbackX: 0.73),
+      (shortName: 'Thư', label: 'Thư Viện', fallbackX: 0.54),
+      (shortName: 'Thương', label: 'Thương Viện', fallbackX: 0.34),
+    ];
+    for (final branch in branches) {
+      if (cancelled) break;
+      final cur = formatSummaryParts();
+      onProgress?.call(
+        cur.isEmpty
+            ? 'Đang tìm "$trimmed" ở ${branch.label}...'
+            : '$trimmed: ${cur.join(", ")} · Quét ${branch.shortName}...',
+      );
+      final current = await scan();
+      final b = boundsOf(current);
+      final tabs = _resolveLabelMatches(current, branch.label)
+          .where((m) => m.item.y > b.height * 0.78)
+          .toList();
+      final tapX = tabs.isNotEmpty ? tabs.first.tapX : b.width * branch.fallbackX;
+      final tapY = tabs.isNotEmpty ? tabs.first.tapY : b.height * 0.88;
+      if (!await gameGesture(tapX, tapY)) continue;
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      final branchScreen = await _waitForScreen(
+        _isQuanPhuScreen,
+        timeout: const Duration(seconds: 4),
+      );
+      if (branchScreen.isNotEmpty) {
+        await scanBranch(
+          branch.shortName,
+          branch.label,
+          [
+            'Thiên Đô Điện Các',
+            '${branch.label} cấp 1',
+            '${branch.label} cấp 2',
+            '${branch.label} cấp 3',
+            '${branch.label} cấp 4',
+            '${branch.label} cấp 5',
+            '${branch.label} cấp 6',
+          ],
+          maxSwipesPerTier: 5,
+        );
+        if (!cancelled) {
+          final after = await _waitForScreen(
+            _isQuanPhuScreen,
+            timeout: const Duration(seconds: 2),
+          );
+          await ensureRootQuanPhu(after.isNotEmpty ? after : branchScreen);
+        }
+      }
+    }
+
+    final summary = formatSummaryParts();
+    if (cancelled) {
+      return summary.isEmpty
+          ? 'Đã dừng tìm kiếm.'
+          : 'Tạm dừng · $trimmed: ${summary.join(", ")}';
+    }
+    if (summary.isEmpty) {
+      return 'Không tìm thấy "$trimmed" trong Phủ/Quan/Thư/Thương.';
+    }
+    return 'Vị trí $trimmed: ${summary.join(", ")}';
+  }
+
+  static const _nhatKyHalls = <int, List<String>>{
+    9: ['Bộ Quân', 'Cửu'],
+    8: ['Hổ Thương', 'Bát'],
+    7: ['Kiện Nhuệ', 'Thất'],
+    6: ['Trung Vệ Quân', 'Lục'],
+    5: ['Cấm Vệ Quân', 'Ngũ'],
+    4: ['Tứ'],
+    3: ['Tam'],
+    2: ['Nhị'],
+    1: ['Nhất'],
+  };
+
+  int? _nhatKyRemainingAttempts(List<GameText> screen) {
+    final pattern = RegExp(
+      r'(?:so\s*mon\s*khach\s*xuat\s*chien|so\s*lan\s*mien\s*phi|mon\s*khach\s*xuat\s*chien)\s*:?\s*([0-9Oo]+)\s*[/|]\s*([0-9Oo]+)',
+    );
+    for (final item in screen) {
+      final m = pattern.firstMatch(foldVietnamese(item.text));
+      if (m != null) {
+        final cur = _parseOcrInt(m.group(1)!);
+        final max = _parseOcrInt(m.group(2)!);
+        if (max > 0 && cur <= max) return cur;
+      }
+    }
+    return null;
+  }
+
+  bool _hasNhatKySpendGuard(List<GameText> screen) => screen.any((item) {
+        final t = foldVietnamese(item.text);
+        return t.contains('nguyen bao') ||
+            t.contains('knb') ||
+            t.contains('mua luot') ||
+            t.contains('mua them') ||
+            t.contains('tang toc');
+      });
+
+  /// Automates daily free challenges in Phụ Bản -> Nhất Kỵ Đương Thiên without spending KNB.
+  Future<TaskExecution> runNhatKyDuongThien({
+    required NhatKyConfig config,
+    required Future<bool> Function() tapGameBack,
+  }) async {
+    var count = 0;
+    TaskExecution uncertain() =>
+        (outcome: _uncertainOutcome, confirmedAttempts: count);
+
+    var home = await _waitForScreen(_isEstateHome);
+    if (home.isEmpty) return uncertain();
+
+    final tabBtns = _resolveLabelMatches(home, 'Phụ Bản');
+    final fallbackW = home.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+    final tabX = tabBtns.isNotEmpty ? tabBtns.last.tapX : fallbackW * 0.72;
+    final tabY = tabBtns.isNotEmpty ? tabBtns.last.tapY : 1555.0;
+    if (!await gameGesture(tabX, tabY)) return uncertain();
+    await Future<void>.delayed(const Duration(milliseconds: 550));
+
+    var phuBan = await _waitForScreen(
+      (items) => _hasLabels(items, ['Phụ Bản']) && !_isEstateHome(items),
+    );
+    if (phuBan.isEmpty) return uncertain();
+
+    for (var scroll = 0; scroll < 3 && !cancelled; scroll++) {
+      final nkHits = _resolveLabelMatches(phuBan, 'Nhất Kỵ Đương Thiên');
+      if (nkHits.isNotEmpty && nkHits.first.item.y < 1350) {
+        final hit = nkHits.first;
+        await gameGesture(hit.tapX, hit.tapY + hit.item.height * 2.5);
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        break;
+      }
+      final w = phuBan.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+      await gameGesture(
+        w * 0.5,
+        1120,
+        endX: w * 0.5,
+        endY: 450,
+        durationMs: 360,
+        holdAtEnd: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+      phuBan = await scan();
+    }
+
+    bool isNhatKyMap(List<GameText> items) =>
+        _hasLabels(items, ['Nhất Kỵ Đương Thiên']) &&
+        (items.any((i) => containsText(i.text, 'xuat chien')) ||
+            _hasLabels(items, ['Bộ Quân']) ||
+            _hasLabels(items, ['Chiến báo']));
+
+    var map = await _waitForScreen(isNhatKyMap);
+    if (map.isEmpty) return uncertain();
+
+    final targetLevels = config.designatedHallLevel != null
+        ? <int>[config.designatedHallLevel!]
+        : (config.hallOrder == NhatKyOrder.strongToWeak
+            ? <int>[1, 2, 3, 4, 5, 6, 7, 8, 9]
+            : <int>[9, 8, 7, 6, 5, 4, 3, 2, 1]);
+
+    for (var step = 0; step < 12 && !cancelled; step++) {
+      final remaining = _nhatKyRemainingAttempts(map);
+      if (remaining == 0) break;
+
+      GameText? hallHit;
+      for (final lvl in targetLevels) {
+        final aliases = _nhatKyHalls[lvl] ?? const <String>[];
+        for (final name in aliases) {
+          final m = _resolveLabelMatches(map, name);
+          if (m.isNotEmpty) {
+            hallHit = m.first.item;
+            break;
+          }
+        }
+        if (hallHit != null) break;
+      }
+
+      if (hallHit == null) {
+        await gameGesture(360, 480, endX: 360, endY: 1120, durationMs: 360);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        map = await _waitForScreen(isNhatKyMap, timeout: const Duration(seconds: 4));
+        if (map.isEmpty) return uncertain();
+        continue;
+      }
+
+      if (!await gameGesture(hallHit.x, hallHit.y - hallHit.height * 2.0)) {
+        return uncertain();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+
+      final cityHall = await _waitForScreen((items) =>
+          _hasLabels(items, ['Thông tin thành trì']) ||
+          _hasLabels(items, ['Khiêu chiến']) ||
+          _hasNhatKySpendGuard(items));
+      if (cityHall.isEmpty) return uncertain();
+      if (_hasNhatKySpendGuard(cityHall) && !_hasLabels(cityHall, ['Khiêu chiến'])) {
+        if (_hasLabels(cityHall, ['Hủy'])) await tapRecognizedText(cityHall, 'Hủy');
+        break;
+      }
+      if (!_hasLabels(cityHall, ['Khiêu chiến'])) {
+        await tapGameBack();
+        break;
+      }
+
+      if (!await tapRecognizedText(cityHall, 'Khiêu chiến')) return uncertain();
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+
+      final postChallenge = await _waitForScreen((items) =>
+          _hasNhatKySpendGuard(items) ||
+          isNhatKyMap(items) ||
+          _hasLabels(items, ['Xuất chiến']) ||
+          _hasLabels(items, ['Tự động']) ||
+          items.any((i) =>
+              containsText(i.text, 'nhan duoc') ||
+              containsText(i.text, 'chuc mung') ||
+              containsText(i.text, 'chien thang') ||
+              containsText(i.text, 'that bai')));
+      if (postChallenge.isEmpty) return uncertain();
+
+      if (_hasNhatKySpendGuard(postChallenge)) {
+        if (_hasLabels(postChallenge, ['Hủy'])) {
+          await tapRecognizedText(postChallenge, 'Hủy');
+        } else {
+          await tapGameBack();
+        }
+        break;
+      }
+
+      if (_hasLabels(postChallenge, ['Xuất chiến']) ||
+          _hasLabels(postChallenge, ['Chọn Môn Khách'])) {
+        if (config.designatedRetainer.isNotEmpty) {
+          await tapRecognizedText(postChallenge, config.designatedRetainer);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+        await tapRecognizedText(postChallenge, 'Xuất chiến');
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+      }
+
+      final afterFight = await _waitForScreen(
+        (items) =>
+            isNhatKyMap(items) ||
+            items.any((i) =>
+                containsText(i.text, 'nhan duoc') ||
+                containsText(i.text, 'chuc mung') ||
+                containsText(i.text, 'ket thuc')),
+        timeout: const Duration(seconds: 6),
+      );
+      if (afterFight.isNotEmpty && !isNhatKyMap(afterFight)) {
+        await gameGesture(360, 1200);
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
+      count++;
+      await tapGameBack();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      map = await _waitForScreen(isNhatKyMap, timeout: const Duration(seconds: 4));
+      if (map.isEmpty) break;
+    }
+
+    for (var i = 0; i < 4 && !cancelled; i++) {
+      final cur = await scan();
+      if (_isEstateHome(cur)) {
+        return (
+          outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+          confirmedAttempts: count,
+        );
+      }
+      await tapGameBack();
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    }
+    return (await _waitForScreen(_isEstateHome, timeout: const Duration(seconds: 4))).isNotEmpty
+        ? (
+            outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
+            confirmedAttempts: count,
+          )
+        : uncertain();
   }
 
   Future<TaskExecution> sitQuanPhuInstitutes({
@@ -3241,7 +4000,7 @@ class GameEngine {
       }
     }
 
-    if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+    if (!await _returnFromQuanPhu(tapGameBack)) return uncertain();
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
       confirmedAttempts: count,
@@ -3702,6 +4461,7 @@ class GameEngine {
       }
       if (_isVersionChangelog(screen) ||
           _isEstateNotice(screen) ||
+          _isEstateReminder(screen) ||
           _isFortunePacket(screen) ||
           _isFortuneDisableConfirm(screen)) {
         final home = await _waitForEstate(

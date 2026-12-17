@@ -10,11 +10,16 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -48,9 +53,19 @@ class FloatingOverlayService : Service() {
 
         fun updateStatus(status: String, running: Boolean) {
             mainHandler.post {
+                val started = running && !currentAutoRunning
+                val finishedSearch = !running && currentAutoRunning &&
+                    (status.startsWith("Vị trí ") || status.startsWith("Không tìm thấy "))
                 currentStatusText = status
                 currentAutoRunning = running
-                activeInstance?.refreshUi()
+                activeInstance?.let { inst ->
+                    if (started) {
+                        inst.setExpanded(false)
+                    } else if (finishedSearch) {
+                        inst.setExpanded(true)
+                    }
+                    inst.refreshUi()
+                }
             }
         }
 
@@ -63,11 +78,14 @@ class FloatingOverlayService : Service() {
 
     private var windowManager: WindowManager? = null
     private var rootView: LinearLayout? = null
+    private var bubbleView: TextView? = null
     private var panelView: LinearLayout? = null
     private var statusTextView: TextView? = null
+    private var searchInput: EditText? = null
     private var startStopButton: Button? = null
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
+    private var overlayFocusable = false
     private var lastActionAtMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -149,15 +167,26 @@ class FloatingOverlayService : Service() {
         }
         params = layoutParams
 
-        val container = LinearLayout(this).apply {
+        val container = object : LinearLayout(this) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK &&
+                    event.action == KeyEvent.ACTION_UP &&
+                    overlayFocusable
+                ) {
+                    setOverlayFocusable(false)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP
         }
 
         val bubbleBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#D4A017"))
-            setStroke(dp(2), Color.parseColor("#2A1D06"))
+            setColor(Color.parseColor("#B8D4A017"))
+            setStroke(dp(2), Color.parseColor("#A62A1D06"))
         }
 
         val bubble = TextView(this).apply {
@@ -167,16 +196,18 @@ class FloatingOverlayService : Service() {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = bubbleBg
-            elevation = dp(6).toFloat()
+            alpha = 0.72f
+            elevation = dp(4).toFloat()
         }
+        bubbleView = bubble
         val bubbleSize = dp(48)
         container.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
 
         val panelBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#E6161B26"))
-            setStroke(dp(1), Color.parseColor("#DDB66B"))
+            setColor(Color.parseColor("#B8161B26"))
+            setStroke(dp(1), Color.parseColor("#CCDDB66B"))
         }
 
         val panel = LinearLayout(this).apply {
@@ -199,10 +230,101 @@ class FloatingOverlayService : Service() {
             textSize = 12f
             setTextColor(Color.WHITE)
             setPadding(0, dp(4), 0, dp(8))
-            maxWidth = dp(200)
+            maxWidth = dp(240)
+            maxLines = 4
         }
         statusTextView = status
         panel.addView(status)
+
+        val searchBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor("#882B3447"))
+            setStroke(dp(1), Color.parseColor("#88DDB66B"))
+        }
+
+        val queryBox = EditText(this).apply {
+            hint = "Tìm tên acc (Quan Phủ)..."
+            setHintTextColor(Color.parseColor("#B0B8C8"))
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = searchBg
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_DOWN) {
+                    setOverlayFocusable(true)
+                } else if (event.action == MotionEvent.ACTION_UP) {
+                    setOverlayFocusable(true)
+                    view.requestFocus()
+                    view.post { showKeyboard(view) }
+                }
+                false
+            }
+        }
+        searchInput = queryBox
+
+        fun submitSeatSearch() {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastActionAtMs < 500L) return
+            lastActionAtMs = now
+            val query = queryBox.text?.toString()?.trim().orEmpty()
+            setOverlayFocusable(false)
+            if (query.isEmpty()) {
+                currentStatusText = "Nhập tên acc cần tìm trong Quan Phủ."
+                refreshUi()
+                return
+            }
+            currentStatusText = "Đang tìm vị trí: $query..."
+            refreshUi()
+            val cmd = "find_seat:$query"
+            val listener = commandListener
+            if (listener != null) {
+                listener.invoke(cmd)
+            } else {
+                launchMainActivity(pendingCommand = cmd)
+            }
+        }
+
+        queryBox.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_DONE
+            ) {
+                submitSeatSearch()
+                true
+            } else {
+                false
+            }
+        }
+
+        val searchBtn = Button(this).apply {
+            text = "Tìm"
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(Color.parseColor("#1D1405"))
+            setBackgroundColor(Color.parseColor("#CCDDB66B"))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            setOnClickListener { submitSeatSearch() }
+        }
+
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        searchRow.addView(queryBox, LinearLayout.LayoutParams(
+            dp(168),
+            dp(34)
+        ).apply { marginEnd = dp(6) })
+        searchRow.addView(searchBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(34)
+        ))
+        panel.addView(searchRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -221,8 +343,7 @@ class FloatingOverlayService : Service() {
                 lastActionAtMs = now
                 val cmd = if (currentAutoRunning) "stop" else "start"
                 if (cmd == "start") {
-                    expanded = false
-                    panel.visibility = View.GONE
+                    setExpanded(false)
                 }
                 val listener = commandListener
                 if (listener != null) {
@@ -308,8 +429,7 @@ class FloatingOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        expanded = !expanded
-                        panel.visibility = if (expanded) View.VISIBLE else View.GONE
+                        setExpanded(!expanded)
                     }
                     true
                 }
@@ -329,6 +449,43 @@ class FloatingOverlayService : Service() {
         }
     }
 
+    private fun showKeyboard(view: View) {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun setOverlayFocusable(focusable: Boolean) {
+        val p = params ?: return
+        val root = rootView ?: return
+        if (overlayFocusable == focusable) return
+        overlayFocusable = focusable
+        if (focusable) {
+            p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        } else {
+            searchInput?.let { input ->
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(input.windowToken, 0)
+                input.clearFocus()
+            }
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        }
+        try {
+            windowManager?.updateViewLayout(root, p)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun setExpanded(show: Boolean) {
+        expanded = show
+        panelView?.visibility = if (show) View.VISIBLE else View.GONE
+        bubbleView?.alpha = if (show) 0.88f else 0.72f
+        if (!show) {
+            setOverlayFocusable(false)
+        }
+    }
+
     private fun refreshUi() {
         statusTextView?.text = currentStatusText
         startStopButton?.text = if (currentAutoRunning) "Dừng" else "Chạy"
@@ -339,6 +496,7 @@ class FloatingOverlayService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        setOverlayFocusable(false)
         rootView?.let {
             try {
                 windowManager?.removeView(it)
@@ -346,8 +504,10 @@ class FloatingOverlayService : Service() {
             }
         }
         rootView = null
+        bubbleView = null
         panelView = null
         statusTextView = null
+        searchInput = null
         startStopButton = null
         super.onDestroy()
     }
