@@ -83,8 +83,8 @@ class _AutoModeShellState extends State<AutoModeShell> {
         Text(d?.status ?? 'Chưa có dữ liệu từ máy tính', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 16),
         if (tab == 0) Row(children: [
-          Expanded(child: FilledButton(onPressed: online && !busy ? () => send(d!.deviceId, 'start') : null, child: const Text('Chạy'))),
-          const SizedBox(width: 8), Expanded(child: OutlinedButton(onPressed: online && !busy ? () => send(d!.deviceId, 'pause') : null, child: const Text('Tạm dừng'))),
+          Expanded(child: FilledButton(onPressed: online && !busy ? () => send(d.deviceId, 'start') : null, child: const Text('Chạy'))),
+          const SizedBox(width: 8), Expanded(child: OutlinedButton(onPressed: online && !busy ? () => send(d.deviceId, 'pause') : null, child: const Text('Tạm dừng'))),
         ]),
         if (tab == 1) const Text('Ghép nối thiết bị sẽ được mở khi tích hợp dịch vụ xác thực.'),
       ])),

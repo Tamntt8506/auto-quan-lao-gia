@@ -1,6 +1,4 @@
 ﻿import 'dart:async';
-import 'dart:typed_data';
-import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'account_profile.dart';
@@ -159,7 +157,9 @@ extension GameVision on GameEngine {
     final switchLink = share(const Rect.fromLTRB(0.012, 0.846, 0.205, 0.868), gold);
     final supportLink = share(const Rect.fromLTRB(0.795, 0.846, 0.992, 0.868), gold);
     if (serverBar < 0.55 || enter < 0.42 ||
-        switchLink < 0.14 || supportLink < 0.14) return false;
+        switchLink < 0.14 || supportLink < 0.14) {
+      return false;
+    }
     return gameGesture(screen.width * 0.105, screen.height * 0.857);
   }
 
@@ -245,7 +245,9 @@ extension GameVision on GameEngine {
     );
     if (exit != null && await _findEstateImage(
       screen, 'estate_tab', const Rect.fromLTRB(0.10, 0.88, 0.38, 1),
-    ) != null) return exit;
+    ) != null) {
+      return exit;
+    }
     if (!_hasEstateColors(screen)) return null;
     return ImageMatch(screen.width * 0.923, screen.height * 0.085, 1);
   }
@@ -310,7 +312,9 @@ extension GameVision on GameEngine {
       loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được ô Hôm nay không nhắc lại.';
       if (!await _ensureChecked(
         frame.width * 0.60, frame.height * 0.864, frame.width * 0.035,
-      )) return false;
+      )) {
+        return false;
+      }
       loginIssue = 'Đã tích ô nhưng chưa đóng được hộp Thông Báo.';
       if (!await gameGesture(close.x, close.y)) return false;
       await Future<void>.delayed(const Duration(milliseconds: 650));
@@ -422,7 +426,9 @@ extension GameVision on GameEngine {
     int? arrowY;
     for (var y = top; y <= bottom; y++) {
       if (!gray(x - arm, y) || !gray(x + arm, y) ||
-          !gray(x, y + arm)) continue;
+          !gray(x, y + arm)) {
+        continue;
+      }
       final surround = [x - 2 * arm, x + 2 * arm].every((px) {
         final pixel = screen.getPixel(px, y);
         return pixel.r >= 235 && pixel.g >= 235 && pixel.b >= 235;

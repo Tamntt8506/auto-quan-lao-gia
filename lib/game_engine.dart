@@ -570,7 +570,9 @@ class GameEngine {
         containsText(item.text, 'đổi server'));
     final x = 2 * button.x - link.x;
     if (!hasServerControl || link.y <= button.y ||
-        link.x <= button.x || x <= 0) return null;
+        link.x <= button.x || x <= 0) {
+      return null;
+    }
     return (x: x, y: link.y);
   }
 
@@ -1917,7 +1919,9 @@ class GameEngine {
     final label = foldVietnamese(task);
     final trade = label == 'thong thuong';
     if ((!trade && label != 'thao phat') ||
-        limit <= 0 || !await _openCityTask(task)) return uncertain();
+        limit <= 0 || !await _openCityTask(task)) {
+      return uncertain();
+    }
     final progressPattern = trade
         ? RegExp(r'^([0-9Oo]+)\s*[.．]\s*[^0-9\s]')
         : RegExp(r'^vong thu\s+([0-9Oo]+)$');

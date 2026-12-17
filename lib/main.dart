@@ -824,12 +824,13 @@ class _HomePageState extends State<HomePage>
                   ElevatedButton(
                     onPressed: accessibilityEnabled
                         ? () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             try {
                               final lines = await channel.invokeListMethod<String>(
                                 'testGameOCR',
                               ).timeout(const Duration(seconds: 30));
 
-                              if (!mounted) return;
+                              if (!context.mounted) return;
 
                               await showDialog<void>(
                                 context: context,
@@ -850,7 +851,7 @@ class _HomePageState extends State<HomePage>
                               );
                             } catch (e) {
                               if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              messenger.showSnackBar(
                                 SnackBar(content: Text('Lỗi OCR: $e')),
                               );
                             }
