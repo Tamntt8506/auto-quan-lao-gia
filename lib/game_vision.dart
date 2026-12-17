@@ -1,4 +1,5 @@
-﻿import 'dart:typed_data';
+﻿import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
@@ -9,11 +10,22 @@ import 'game_image_matcher.dart';
 
 extension GameVision on GameEngine {
   Future<Uint8List?> capture() async {
-    if (cancelled) return null;
-
-    return await GameEngine.channel
-        .invokeMethod<Uint8List>('captureGame')
-        .timeout(const Duration(seconds: 15));
+    for (var attempt = 0; attempt < 8 && !cancelled; attempt++) {
+      try {
+        return await GameEngine.channel
+            .invokeMethod<Uint8List>('captureGame')
+            .timeout(const Duration(seconds: 15));
+      } on PlatformException catch (error) {
+        if ((error.code != 'CAPTURE_FAILED' && error.code != 'NOT_READY') ||
+            attempt == 7) {
+          return null;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+      } on TimeoutException {
+        return null;
+      }
+    }
+    return null;
   }
 
   Future<bool> tapGameLoginChoice(List<GameText> labels) async {
@@ -106,7 +118,9 @@ extension GameVision on GameEngine {
       closePlayerSettings: () => tapImage(
         'assets/game_vision/dialog_close.png',
         referenceScreenWidth: 720,
-        searchRegion: const Rect.fromLTRB(0.82, 0.22, 0.98, 0.30),
+        searchRegion: const Rect.fromLTRB(0.75, 0.14, 0.99, 0.38),
+        threshold: 0.88,
+        minimumSeparation: 0.015,
       ),
       tapGameBack: tapGameBack,
       tapSavedAccountsArrow: tapSavedAccountsArrow,
@@ -114,6 +128,7 @@ extension GameVision on GameEngine {
       recoverEstateVisually: recoverEstateVisually,
       tapEntryAccountSwitchVisually: tapEntryAccountSwitchVisually,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
+      preferQuickBackExit: true,
     );
   }
 
@@ -151,30 +166,47 @@ extension GameVision on GameEngine {
   Future<bool> tapEstateAvatar() async {
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
+    final attempt = avatarTapAttempt++;
+    if (attempt == 0 &&
+        screen != null &&
+        await tapImageInScreen(
+          screen,
+          'assets/game_vision/profile_avatar.png',
+          referenceScreenWidth: 720,
+          searchRegion: const Rect.fromLTRB(0, 0.04, 0.26, 0.25),
+        )) {
+      return true;
+    }
+    const offsets = <({double xFrac, double yOffsetFrac})>[
+      (xFrac: 0.095, yOffsetFrac: 0.12),
+      (xFrac: 0.105, yOffsetFrac: 0.085),
+      (xFrac: 0.135, yOffsetFrac: 0.085),
+    ];
+    final choice = offsets[attempt % offsets.length];
     final exitMatch = screen == null ? null : await _estateExit(screen);
     if (exitMatch != null) {
       final width = exitMatch.x / 0.923;
-      return gameGesture(0.095 * width, exitMatch.y + 0.12 * width);
+      return gameGesture(
+        choice.xFrac * width,
+        exitMatch.y + choice.yOffsetFrac * width,
+      );
     }
-    if (screen != null && await tapImageInScreen(
-      screen,
-      'assets/game_vision/profile_avatar.png',
-      referenceScreenWidth: 720,
-      searchRegion: const Rect.fromLTRB(0, 0.07, 0.22, 0.19),
-    )) return true;
 
     final labels = await scan();
     final exit = labels.where(
-      (item) => normalize(item.text) == 'xuất phủ',
+      (item) => matchesText(item.text, 'xuất phủ'),
     ).singleOrNull;
     if (exit == null ||
-        labels.any((item) => normalize(item.text) == 'thông báo') ||
+        labels.any((item) => matchesText(item.text, 'thông báo')) ||
         !labels.any((item) =>
-            normalize(item.text) == 'phủ trạch' && item.y > 2 * exit.y)) {
+            containsText(item.text, 'phủ trạch') && item.y > 2 * exit.y)) {
       return false;
     }
     // The avatar sits on the left beneath the same header as Xuất Phủ.
-    return gameGesture(0.095 * exit.right, exit.y + 0.12 * exit.right);
+    return gameGesture(
+      choice.xFrac * exit.right,
+      exit.y + choice.yOffsetFrac * exit.right,
+    );
   }
 
   static final Map<String, img.Image> _templateCache = {};
@@ -209,10 +241,10 @@ extension GameVision on GameEngine {
 
   Future<ImageMatch?> _estateExit(img.Image screen) async {
     final exit = await _findEstateImage(
-      screen, 'estate_exit', const Rect.fromLTRB(0.80, 0.05, 1, 0.12),
+      screen, 'estate_exit', const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
     );
     if (exit != null && await _findEstateImage(
-      screen, 'estate_tab', const Rect.fromLTRB(0.13, 0.92, 0.34, 1),
+      screen, 'estate_tab', const Rect.fromLTRB(0.10, 0.88, 0.38, 1),
     ) != null) return exit;
     if (!_hasEstateColors(screen)) return null;
     return ImageMatch(screen.width * 0.923, screen.height * 0.085, 1);
@@ -263,13 +295,13 @@ extension GameVision on GameEngine {
       if (frame == null) return false;
       final noticeByColor = _hasNoticeColors(frame);
       final title = await _findEstateImage(
-        frame, 'estate_notice_title', const Rect.fromLTRB(0.32, 0.15, 0.67, 0.23),
+        frame, 'estate_notice_title', const Rect.fromLTRB(0.28, 0.11, 0.72, 0.28),
       );
       if (title == null && !noticeByColor) {
         return await _estateExit(frame) != null;
       }
       final close = await _findEstateImage(
-        frame, 'estate_notice_close', const Rect.fromLTRB(0.84, 0.19, 1, 0.29),
+        frame, 'estate_notice_close', const Rect.fromLTRB(0.80, 0.14, 1, 0.34),
       ) ?? (noticeByColor
           ? ImageMatch(frame.width * 0.925, frame.height * 0.234, 1)
           : null);
@@ -309,10 +341,10 @@ extension GameVision on GameEngine {
 
   Future<bool> tapSavedAccountsArrow(List<GameText> labels) async {
     final title = labels.where(
-      (item) => normalize(item.text) == 'đăng nhập tài khoản game',
+      (item) => matchesText(item.text, 'đăng nhập tài khoản game'),
     ).singleOrNull;
     final recovery = labels.where(
-      (item) => normalize(item.text) == 'quên mật khẩu',
+      (item) => matchesText(item.text, 'quên mật khẩu'),
     ).singleOrNull;
     if (title != null && recovery != null &&
         (recovery.x <= title.x || recovery.y <= title.y)) {
@@ -333,7 +365,7 @@ extension GameVision on GameEngine {
             screen,
             template,
             referenceScreenWidth: 720,
-            searchRegion: const Rect.fromLTRB(0.71, 0.41, 0.84, 0.48),
+            searchRegion: const Rect.fromLTRB(0.66, 0.33, 0.88, 0.56),
             minimumSeparation: 0.015,
           );
     if (recovery == null) {
@@ -385,8 +417,8 @@ extension GameVision on GameEngine {
           (pixel.g - pixel.b).abs() <= 28;
     }
 
-    final top = (screen.height * 0.425).round();
-    final bottom = (screen.height * 0.455).round();
+    final top = (screen.height * 0.38).round();
+    final bottom = (screen.height * 0.49).round();
     int? arrowY;
     for (var y = top; y <= bottom; y++) {
       if (!gray(x - arm, y) || !gray(x + arm, y) ||
@@ -413,7 +445,7 @@ extension GameVision on GameEngine {
       screen,
       template,
       referenceScreenWidth: 720,
-      searchRegion: const Rect.fromLTRB(0.90, 0.72, 0.98, 0.77),
+      searchRegion: const Rect.fromLTRB(0.86, 0.65, 0.99, 0.83),
       minimumSeparation: 0.015,
     ) != null;
   }
@@ -464,17 +496,47 @@ extension GameVision on GameEngine {
     return await checked() == true;
   }
 
-  Future<bool> tapGameBack() => tapImage(
-    'assets/game_vision/game_back.png',
-    referenceScreenWidth: 720,
-    searchRegion: const Rect.fromLTRB(0.80, 0.04, 1, 0.12),
-  );
+  Future<bool> closeModalDialog() => tapImage(
+        'assets/game_vision/dialog_close.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0.72, 0.12, 0.99, 0.42),
+        threshold: 0.85,
+        minimumSeparation: 0.015,
+      );
+
+  Future<bool> tapGameBack() async {
+    for (var attempt = 0; attempt < 3 && !cancelled; attempt++) {
+      if (await tapImage(
+        'assets/game_vision/game_back.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
+        threshold: attempt == 0 ? 0.88 : 0.82,
+        minimumSeparation: 0.015,
+      )) {
+        return true;
+      }
+      if (await tapImage(
+        'assets/game_vision/prison_back.png',
+        referenceScreenWidth: 720,
+        searchRegion: const Rect.fromLTRB(0.82, 0.02, 1, 0.16),
+        threshold: attempt == 0 ? 0.85 : 0.80,
+        minimumSeparation: 0.015,
+      )) {
+        return true;
+      }
+      if (attempt < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      }
+    }
+    return false;
+  }
 
   Future<bool> tapImageInScreen(
     img.Image screen,
     String asset, {
     int? referenceScreenWidth,
     Rect? searchRegion,
+    double threshold = 0.94,
     double minimumSeparation = 0.03,
   }) async {
     if (cancelled) return false;
@@ -486,6 +548,7 @@ extension GameVision on GameEngine {
       template,
       referenceScreenWidth: referenceScreenWidth,
       searchRegion: searchRegion,
+      threshold: threshold,
       minimumSeparation: minimumSeparation,
     );
 
@@ -497,6 +560,7 @@ extension GameVision on GameEngine {
     String asset, {
     int? referenceScreenWidth,
     Rect? searchRegion,
+    double threshold = 0.94,
     double minimumSeparation = 0.03,
   }) async {
     if (cancelled) return false;
@@ -512,6 +576,7 @@ extension GameVision on GameEngine {
       template,
       referenceScreenWidth: referenceScreenWidth,
       searchRegion: searchRegion,
+      threshold: threshold,
       minimumSeparation: minimumSeparation,
     );
 

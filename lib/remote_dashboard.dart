@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'account_profile.dart';
 import 'auto_scheduler.dart';
-import 'companion_tools.dart';
 
 /// Implement this interface with an authenticated transport before enabling remote commands.
 abstract class RemoteTransport {
@@ -164,8 +163,8 @@ class _AutoModeShellState extends State<AutoModeShell> {
       panel(ListTile(leading: const Icon(Icons.phone_android), title: const Text('CHẾ ĐỘ ĐIỀU KHIỂN'), subtitle: const Text('Quản lý thiết bị từ xa'), onTap: () => choose('remote'))),
     ])))) : Scaffold(
       appBar: AppBar(title: Text(mode == 'executor' ? 'TLQLG • Thực thi' : 'TLQLG • Remote')),
-      body: mode == 'executor' ? IndexedStack(index: tab, children: [widget.executor, const CompanionToolsPage(), localProgress(), settings()]) : tab == 3 ? settings() : remote(),
-      bottomNavigationBar: NavigationBar(selectedIndex: tab, onDestinationSelected: (i) {setState(() => tab = i); if (mode == 'executor' && i == 2) refreshLocal();}, destinations: mode == 'executor' ? const [NavigationDestination(icon: Icon(Icons.smart_toy), label: 'Thực thi'), NavigationDestination(icon: Icon(Icons.calculate), label: 'Trợ lý'), NavigationDestination(icon: Icon(Icons.list_alt), label: 'Tiến độ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')] : const [NavigationDestination(icon: Icon(Icons.dashboard), label: 'Tổng quan'), NavigationDestination(icon: Icon(Icons.monitor), label: 'Thiết bị'), NavigationDestination(icon: Icon(Icons.people), label: 'Hồ sơ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')]),
+      body: mode == 'executor' ? IndexedStack(index: tab.clamp(0, 2), children: [widget.executor, localProgress(), settings()]) : tab == 3 ? settings() : remote(),
+      bottomNavigationBar: NavigationBar(selectedIndex: mode == 'executor' ? tab.clamp(0, 2) : tab, onDestinationSelected: (i) {setState(() => tab = i); if (mode == 'executor' && i == 1) refreshLocal();}, destinations: mode == 'executor' ? const [NavigationDestination(icon: Icon(Icons.smart_toy), label: 'Thực thi'), NavigationDestination(icon: Icon(Icons.list_alt), label: 'Tiến độ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')] : const [NavigationDestination(icon: Icon(Icons.dashboard), label: 'Tổng quan'), NavigationDestination(icon: Icon(Icons.monitor), label: 'Thiết bị'), NavigationDestination(icon: Icon(Icons.people), label: 'Hồ sơ'), NavigationDestination(icon: Icon(Icons.settings), label: 'Cài đặt')]),
     ));
   }
 }

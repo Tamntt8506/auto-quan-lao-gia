@@ -93,4 +93,36 @@ void main() {
     await run(125, 10);
     expect(limitsSeen, [20, 10, 20, 10, 125, 10]);
   });
+
+  test('Skips failing task/login and continues to remaining tasks and profiles', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler();
+    const p1 = AccountProfile(username: 'acc1', server: 563);
+    const p2 = AccountProfile(username: 'acc2', server: 565);
+    final executed = <String>[];
+    var recoveries = 0;
+
+    await scheduler.run(
+      profiles: [p1, p2],
+      tasks: ['Phủ trạch', 'Thăm hỏi'],
+      login: (_) async => TaskOutcome.completed,
+      recoverAfterFailure: () async {
+        recoveries++;
+        return true;
+      },
+      execute: (p, task, _) async {
+        executed.add('${p.username}:$task');
+        if (p.username == 'acc1' && task == 'Phủ trạch') {
+          return (outcome: TaskOutcome.uncertain, confirmedAttempts: 1);
+        }
+        return (outcome: TaskOutcome.completed, confirmedAttempts: 2);
+      },
+      onUpdate: () {},
+    );
+
+    expect(executed, ['acc1:Phủ trạch', 'acc1:Thăm hỏi', 'acc2:Phủ trạch', 'acc2:Thăm hỏi']);
+    expect(recoveries, 1);
+    expect(scheduler.status, 'Finished with skips');
+    expect(scheduler.skippedReasons, ['acc1 · Phủ trạch']);
+  });
 }

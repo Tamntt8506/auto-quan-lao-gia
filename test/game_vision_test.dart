@@ -13,6 +13,7 @@ class _NoEntryOcrEngine extends GameEngine {
     Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function()? recoverEstateVisually,
     Future<bool> Function()? tapEntryAccountSwitchVisually,
+    bool preferQuickBackExit = false,
   }) async => [];
 }
 

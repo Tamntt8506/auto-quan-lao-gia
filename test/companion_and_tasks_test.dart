@@ -1,54 +1,20 @@
 import 'package:auto_quan/account_profile.dart';
 import 'package:auto_quan/auto_scheduler.dart';
-import 'package:auto_quan/companion_tools.dart';
 import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/main.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('CompanionCalculator computes power, confidant, campaign, and boss timers', () {
-    final power = CompanionCalculator.estimatePowerGain(
-      retainerLevel: 200,
-      smallPills: 10,
-      mediumPills: 2,
-      largePills: 1,
-      aptitudeScrolls: 10,
-      successRatePercent: 50,
-    );
-    expect(power.pillPower, 4000);
-    expect(power.bookPower, 5 * (200 * 15 + 50));
-    expect(power.totalPower, power.pillPower + power.bookPower);
-
-    final confidant = CompanionCalculator.estimateConfidantGain(
-      jadeHairpin: 3,
-      emeraldRing: 2,
-      goldLock: 1,
-      flowerSachet: 4,
-      silkFan: 3,
-      pearlBox: 2,
-    );
-    expect(confidant.intimacy, 12);
-    expect(confidant.charm, 20);
-
-    final campaign = CompanionCalculator.estimateSafeCampaign(
-      currentSoldiers: 5000000,
-      reserveForSuppression: 2000000,
-      avgCostPerStage: 150000,
-    );
-    expect(campaign.usableSoldiers, 3000000);
-    expect(campaign.safeStages, 20);
-
-    final noon = CompanionCalculator.nextDailyBoss(DateTime(2026, 12, 15, 12, 30));
-    expect(noon.isActive, isTrue);
-    expect(noon.remaining, const Duration(minutes: 90));
-
-    final beforeEvening = CompanionCalculator.nextDailyBoss(DateTime(2026, 12, 15, 18, 0));
-    expect(beforeEvening.isActive, isFalse);
-    expect(beforeEvening.remaining, const Duration(hours: 2));
+  test('foldVietnamese and matchesText handle missing OCR diacritics', () {
+    final engine = GameEngine();
+    expect(engine.foldVietnamese('Phủ Trạch'), 'phu trach');
+    expect(engine.foldVietnamese('Đăng nhập tài khoản game'), 'dang nhap tai khoan game');
+    expect(engine.matchesText('Xuat Phu', 'Xuất Phủ'), isTrue);
+    expect(engine.matchesText('Doi tai khoan', 'Đổi tài khoản'), isTrue);
   });
 
   test('selectSavedAccount keeps overlap when 3+ rows visible and matches case-insensitively', () async {
@@ -376,37 +342,2145 @@ void main() {
     expect(renown, 250);
   });
 
-  testWidgets('Executor shows overlay button and Trợ lý companion tab', (tester) async {
+  test('runLibraryStudy remembers previously studying retainers and selects them', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final tappedY = <double>[];
+    List<String>? savedRetainers;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 40,
+      'right': x + 40,
+      'top': y - 10,
+      'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Xuất Phủ', 500, 100),
+            label('Phủ Trạch', 120, 1200),
+            label('Thư Viện', 420, 620),
+          ],
+          1 => [
+            label('Thư Viện', 280, 100),
+            label('Vi Tiểu Bảo', 200, 460),
+            label('Nhận Nhanh', 280, 950),
+          ],
+          2 => [
+            label('Thư Viện', 280, 100),
+            label('Học Nhanh', 450, 950),
+            label('Chọn Môn Khách', 200, 500),
+          ],
+          3 => [
+            label('Chọn Môn Khách', 280, 120),
+            label('Hoa An', 160, 400),
+            label('Học tập', 450, 400),
+            label('Vi Tiểu Bảo', 160, 620),
+            label('Học tập', 450, 620),
+          ],
+          4 => [
+            label('Thư Viện', 280, 100),
+            label('Vi Tiểu Bảo', 200, 460),
+            label('02:59:55', 200, 500),
+          ],
+          _ => [
+            label('Xuất Phủ', 500, 100),
+            label('Phủ Trạch', 120, 1200),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      tappedY.add((call.arguments['y'] as num).toDouble());
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().runLibraryStudy(
+      tapGameBack: () async {
+        step = 5;
+        return true;
+      },
+      onRememberRetainers: (retainers) async {
+        savedRetainers = retainers;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 2);
+    expect(savedRetainers, ['Vi Tiểu Bảo']);
+    // Step 3 tapped Vi Tiểu Bảo's Học tập button at y=620, not Hoa An at y=400.
+    expect(tappedY.contains(620), isTrue);
+    expect(tappedY.contains(400), isFalse);
+  });
+
+  test('selectSavedAccount matches truncated long emails and clipped bottom rows', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    double? tappedY;
+    Map<String, Object> label(String text, int left, int y) => {
+      'text': text,
+      'left': left,
+      'right': left + 220,
+      'top': y - 10,
+      'bottom': y + 10,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return [
+          label('daikalong', 135, 800),
+          label('Thời gian đăng nhập 4 giờ trước', 135, 845),
+          label('hd669915@gmail.com', 135, 920),
+          label('Thời gian đăng nhập 10 giờ trước', 135, 965),
+          label('ducthinhpham570@gmail...', 135, 1040),
+        ];
+      }
+      expect(call.method, 'gameGesture');
+      tappedY = (call.arguments['y'] as num).toDouble();
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final ok = await GameEngine().selectSavedAccount(
+      const AccountProfile(username: 'ducthinhpham570@gmail.com', server: 565),
+    );
+    expect(ok, isTrue);
+    expect(tappedY, 1040);
+  });
+
+  test('loginSavedProfile claims Bát Phương Lai Tài instead of disabling Thần Tài', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final tappedTexts = <String>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Bát Phương Lai Tài', 360, 1020),
+            label('Tiền ít, vừa đủ giả giàu thôi!', 360, 1140),
+            label('Hôm nay sẽ không nhận thêm nữa', 480, 1330),
+          ],
+          1 => [
+            label('Sau khi chọn, đăng nhập hôm nay sẽ không nhận thưởng Thần Tài', 360, 760),
+            label('Xác nhận', 210, 960),
+            label('Hủy', 500, 960),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 136),
+            label('Phủ Trạch', 180, 1560),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      final x = (call.arguments['x'] as num).toDouble();
+      final y = (call.arguments['y'] as num).toDouble();
+      if (step == 0) {
+        expect(x, 360);
+        expect(y, 1020);
+        tappedTexts.add('packet');
+      } else if (step == 1) {
+        expect(x, 500);
+        expect(y, 960);
+        tappedTexts.add('cancel');
+      }
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async => false,
+    );
+    expect(res, isEmpty);
+    expect(tappedTexts, ['packet', 'cancel']);
+  });
+
+  test('matchesText and tapRecognizedText handle stylized and merged OCR lines', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final taps = <double>[];
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      expect(call.method, 'gameGesture');
+      taps.add((call.arguments['x'] as num).toDouble());
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    expect(engine.matchesText('HoangCung', 'Hoàng Cung'), isTrue);
+    expect(engine.matchesText('HoângCCung', 'Hoàng Cung'), isTrue);
+    expect(engine.matchesText('The Vien', 'Thư Viện'), isTrue);
+    expect(engine.matchesText('Biuk Kko', 'Binh Khố'), isTrue);
+    expect(engine.matchesText('CàiĐặt', 'Cài Đặt'), isTrue);
+
+    final playerFooter = GameText.fromMap({
+      'text': 'Cài Đặt Cập:Nhật Thông Báo Tnh.Năng',
+      'left': 45,
+      'right': 470,
+      'top': 1555,
+      'bottom': 1585,
+    });
+    expect(await engine.tapRecognizedText([playerFooter], 'Cài đặt'), isTrue);
+    expect(taps.single, lessThan(130));
+
+    final cityFooter = GameText.fromMap({
+      'text': 'Môn Khách Phủ Trạch Kinh Thành',
+      'left': 5,
+      'right': 355,
+      'top': 1555,
+      'bottom': 1585,
+    });
+    expect(await engine.tapRecognizedText([cityFooter], 'Kinh Thành'), isTrue);
+    expect(taps.last, greaterThan(240));
+  });
+
+  test('collectImperialCourtReward claims Bổng lộc with merged footer and palace offset fallback', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> box(String text, int left, int right, int y) => {
+      'text': text,
+      'left': left,
+      'right': right,
+      'top': y - 20,
+      'bottom': y + 20,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            box('Xuất Phủ', 610, 710, 110),
+            box('Môn Khách Phủ Trạch Kinh Thành', 5, 355, 1565),
+          ],
+          1 => [
+            box('Về Phủ', 610, 710, 110),
+            box('Môn Khách Phủ Trạch Kinh Thành', 5, 355, 1565),
+            box('HoângCCung', 525, 645, 600),
+          ],
+          // First tap on HoângCCung text missed the palace; stay in Kinh Thành once.
+          2 => [
+            box('Về Phủ', 610, 710, 110),
+            box('Môn Khách Phủ Trạch Kinh Thành', 5, 355, 1565),
+            box('HoângCCung', 525, 645, 600),
+          ],
+          3 => [
+            box('Thoát', 610, 710, 105),
+            box('Điện Kim Loan', 70, 210, 1470),
+          ],
+          4 => [
+            box('Điện Kim Loan', 260, 460, 105),
+            box('Quan phẩm của tôi: Bát Hiền Vương', 20, 420, 1520),
+            box('Bái', 580, 690, 1545),
+          ],
+          5 => [
+            box('Điện Kim Loan', 260, 460, 105),
+            box('Đã lĩnh', 580, 690, 1545),
+          ],
+          6 => [
+            box('Thoát', 610, 710, 105),
+            box('Điện Kim Loan', 70, 210, 1470),
+          ],
+          7 => [
+            box('Về Phủ', 610, 710, 110),
+            box('Môn Khách Phủ Trạch Kinh Thành', 5, 355, 1565),
+          ],
+          _ => [
+            box('Xuất Phủ', 610, 710, 110),
+            box('Môn Khách Phủ Trạch Kinh Thành', 5, 355, 1565),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      taps.add((
+        x: (call.arguments['x'] as num).toDouble(),
+        y: (call.arguments['y'] as num).toDouble(),
+      ));
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectImperialCourtReward(
+      tapGameBack: () async {
+        step = 6;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+    // Fallback tap shifted down-left onto the palace building after step 1 missed.
+    expect(taps[2].x, lessThan(taps[1].x));
+    expect(taps[2].y, greaterThan(taps[1].y));
+  });
+
+  test('runGovernmentAffairs handles 1O/18 OCR and waits for lagging Chính Tích card', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var scanCount = 0;
+    var remaining = 10;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        scanCount++;
+        if (remaining == 0) {
+          return [
+            label('Xử lý chính vụ', 360, 100),
+            label('Chựa có chính vụ cân xử ý', 360, 780),
+            label('(Cách chính vụ lần sau: 00:24:49)', 360, 820),
+          ];
+        }
+        final counterText = remaining == 10
+            ? 'Sự kiện Chính Vụ 1O/18'
+            : 'Sự kiện Chính Vụ $remaining/18';
+        return [
+          label('Xử lý chính vụ', 360, 100),
+          label(counterText, 360, 1100),
+          if (scanCount > 1) label('Chinh Tich+16', 360, 1400),
+        ];
+      }
+      expect(call.method, 'gameGesture');
+      expect(call.arguments['y'], 1400);
+      remaining--;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    var returned = false;
+    final res = await engine.runGovernmentAffairs(
+      openGovernmentAffairs: () async => true,
+      tapGameBack: () async {
+        returned = true;
+        messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+          if (call.method == 'scanGame') {
+            return [label('Xuất Phủ', 660, 110), label('Phủ Trạch', 160, 1560)];
+          }
+          return true;
+        });
+        return true;
+      },
+    );
+    expect(returned, isTrue);
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 10);
+  });
+
+  test('runEstate opens Hoa An, Tri Kỷ, and Hài Nhi when calligraphy OCR is missing', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+            label('Sư gia', 110, 1060),
+          ],
+          1 => [
+            label('Xử lý chính vụ', 360, 100),
+            label('Chưa có chính vụ cần xử lý', 360, 780),
+          ],
+          2 => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+            label('Đại nhân có tư sản chờ xử lý', 340, 770),
+          ],
+          3 => [
+            label('Kinh doanh tư sản', 360, 100),
+            label('Kinh doanh', 550, 500),
+            label('Trungthnu', 60, 1525),
+            label('nhanh', 60, 1555),
+          ],
+          4 => [
+            label('Kinh doanh tư sản', 360, 100),
+            label('Hồi phục', 550, 500),
+            label('Hồi phục', 550, 800),
+            label('Hồi phục', 550, 1100),
+          ],
+          5 => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+          6 => [
+            // "Đã kết giao" obscured by chat bubble on top-left
+            label('Chưa kết giao', 260, 160),
+            label('Tình cảm', 400, 160),
+            label('Hồi phục 00:05:00', 100, 1500),
+            label('Tinh lực: 00:05:00', 100, 1500),
+          ],
+          7 => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+          8 => [
+            label('Hài nhi của tôi', 360, 100),
+            label('Chỗ hiện tại: 5/10', 550, 1000),
+            label('Hồi phục nhanh', 60, 1540),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runEstate(
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+      recordActivity: (_, _) async {},
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('loginSavedProfile skips post-login avatar check and enters estate directly', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('tini01', 300, 720),
+            label('Thời gian đăng nhập Vừa xong', 300, 755),
+          ],
+          1 => [
+            label('Đăng nhập tài khoản game', 360, 540),
+            label('tini01', 300, 720),
+            label('Quên mật khẩu', 500, 910),
+            label('Đăng nhập', 360, 1050),
+          ],
+          2 => [
+            label('VNM-S563', 360, 1100),
+            label('Vào Game', 360, 1200),
+            label('Đổi tài khoản', 90, 1370),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Phủ Trạch', 160, 1560),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.loginSavedProfile(
+      const AccountProfile(username: 'tini01', server: 563, character: 'M. XO'),
+      tapAvatar: () async => fail('Should not tap avatar after login'),
+      tapGameLoginButton: (_) async => true,
+      tapSavedAccountsArrow: (_) async => true,
+      closePlayerSettings: () async => fail('Should not open player settings'),
+      tapGameBack: () async => fail('Should not need back navigation'),
+    );
+    expect(res, TaskOutcome.completed);
+    expect(engine.loginIssue, isNull);
+  });
+
+  testWidgets('Executor shows overlay button and 3 tabs without Trợ lý', (tester) async {
     SharedPreferences.setMockInitialValues({'auto_quan_mode': 'executor'});
 
     await tester.pumpWidget(const AutoQuanApp());
     await tester.pumpAndSettle();
 
     expect(find.text('CẤP QUYỀN NÚT NỔI TRÊN GAME'), findsOneWidget);
-    expect(find.text('Trợ lý'), findsOneWidget);
+    expect(find.text('Trợ lý'), findsNothing);
+    expect(find.text('Thực thi'), findsOneWidget);
+    expect(find.text('Tiến độ'), findsOneWidget);
+    expect(find.text('Cài đặt'), findsOneWidget);
 
-    await tester.tap(find.text('Trợ lý'));
+    await tester.tap(find.text('Tiến độ'));
     await tester.pumpAndSettle();
+    expect(find.text('Cập nhật tiến độ'), findsOneWidget);
+  });
 
-    expect(find.text('ĐỒNG HỒ PHÓ BẢN & NHẮC VIỆC'), findsOneWidget);
-    expect(find.text('MÁY TÍNH XUNG BẢNG THẾ LỰC'), findsOneWidget);
-    final companionScroll = find
-        .descendant(
-          of: find.byType(CompanionToolsPage),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await tester.scrollUntilVisible(
-      find.text('TÍNH THÂN MẬT & MỊ LỰC HỒNG NHAN'),
-      300,
-      scrollable: companionScroll,
+  test('openAccountMenu dismisses network lag popup and recovers from overlay hijack', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var systemBacks = 0;
+    var avatarTries = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'systemBack':
+          systemBacks++;
+          step = 2;
+          return true;
+        case 'openGame':
+          return true;
+        case 'scanGame':
+          if (step == 0) {
+            return [
+              label('Xuất Phủ', 665, 110),
+              label('Phủ Trạch', 160, 1560),
+              label('Liên kết mạng thất bại', 360, 800),
+              label('Xác nhận', 360, 916),
+              label('Test mạng', 620, 970),
+            ];
+          }
+          if (step == 1 && avatarTries == 1) {
+            throw PlatformException(
+              code: 'SCAN_FAILED',
+              details: 'GAME_NOT_FOREGROUND_BEFORE_CAPTURE',
+            );
+          }
+          if (step <= 2) {
+            return [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1560)];
+          }
+          if (step == 3) {
+            return [label('Thông tin người chơi', 360, 100), label('Cài đặt', 95, 1550)];
+          }
+          if (step == 4) {
+            return [label('Thông tin tài khoản', 360, 480), label('Đổi server', 550, 805)];
+          }
+          if (step == 5) {
+            return [label('Vào Game', 360, 1200), label('Đổi tài khoản', 90, 1385)];
+          }
+          return [label('Đăng nhập tài khoản game', 360, 695), label('Đăng nhập Google', 360, 890)];
+        case 'gameGesture':
+          step++;
+          return true;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final form = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async {
+        avatarTries++;
+        if (avatarTries >= 2) step = 3;
+        return true;
+      },
     );
-    expect(find.text('TÍNH THÂN MẬT & MỊ LỰC HỒNG NHAN'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('DỰ TRÙ BINH LÍNH VƯỢT ẢI AN TOÀN'),
-      300,
-      scrollable: companionScroll,
+    expect(systemBacks, 1);
+    expect(avatarTries, 2);
+    expect(form, isNotEmpty);
+  });
+
+  test('collectRankingWorship pans Kinh Thành for Xếp Hạng and uses Bái nhanh', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var tappedSwipe = false;
+    var backCount = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 50,
+      'right': x + 50,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Xuất Phủ', 665, 110),
+            label('Phủ Trạch', 160, 1550),
+            label('Kinh Thành', 295, 1550),
+          ],
+          1 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 295, 1550),
+            label('Thư Viện', 360, 845),
+          ],
+          2 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 295, 1550),
+            label('Xếp Hạng', 410, 1300),
+          ],
+          3 => [label('BXH', 360, 100), label('Server', 360, 580), label('Liên Server', 360, 910)],
+          4 => [label('BXH Server', 360, 100), label('Bảng Thế Lực', 100, 180), label('Bái nhanh', 580, 1540)],
+          5 => [label('BXH Server', 360, 100), label('Bảng Thế Lực', 100, 180), label('Đã Bái', 580, 1540)],
+          6 => [label('BXH', 360, 100), label('Server', 360, 580), label('Liên Server', 360, 910)],
+          7 => [label('BXH Liên Server', 360, 100), label('Thế Lực Liên Server', 100, 180), label('Bái nhanh', 580, 1540)],
+          8 => [label('BXH Liên Server', 360, 100), label('Thế Lực Liên Server', 100, 180), label('Đã Bái', 580, 1540)],
+          9 => [label('BXH', 360, 100), label('Server', 360, 580), label('Liên Server', 360, 910)],
+          10 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      if (call.arguments['endX'] != null) tappedSwipe = true;
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectRankingWorship(
+      tapGameBack: () async {
+        backCount++;
+        step = switch (backCount) {
+          1 => 6,
+          2 => 9,
+          _ => 10,
+        };
+        return true;
+      },
     );
-    expect(find.text('DỰ TRÙ BINH LÍNH VƯỢT ẢI AN TOÀN'), findsOneWidget);
+    expect(tappedSwipe, isTrue);
+    expect(backCount, 3);
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 2);
+  });
+
+  test('runLibraryStudy claims via Hoàn thành nhanh and assigns via Học tập nhanh + Xác định phái', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <String>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 50,
+      'right': x + 50,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550), label('Thư Viện', 360, 845)],
+          1 => [
+            label('Thư Viện', 360, 100),
+            label('Chỗ hiện tại: 10/10', 120, 170),
+            label('Đã hoàn thành', 200, 620),
+            label('Hoàn thành nhanh', 628, 300),
+          ],
+          2 => [
+            label('Thư Viện', 360, 100),
+            label('Chỗ hiện tại: 0/10', 120, 170),
+            label('Học tập nhanh', 628, 300),
+          ],
+          3 => [
+            label('Chọn môn khách', 360, 320),
+            label('Chỗ đã phái: 10/10', 550, 420),
+            label('Mông Chí', 280, 500),
+            label('Xác định phái', 200, 1345),
+            label('Hủy', 520, 1345),
+          ],
+          4 => [
+            label('Thư Viện', 360, 100),
+            label('Chỗ hiện tại: 10/10', 120, 170),
+            label('Hoàn thành nhanh', 628, 300),
+            label('02:59:59', 200, 620),
+          ],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      taps.add('${call.arguments['x']},${call.arguments['y']}');
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().runLibraryStudy(
+      tapGameBack: () async {
+        step = 5;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 2);
+    expect(taps, contains('200.0,1345.0'));
+  });
+
+  test('collectDailyMail claims item inside Thư tín -> Nội dung thư -> Nhận', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var closedModal = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 50,
+      'right': x + 50,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550), label('Hòm Thư', 65, 1185)],
+          1 => [
+            label('Thư tín', 360, 410),
+            label('Thư hiện tại: 4/7', 360, 470),
+            label('[Thông báo toàn Server]...', 390, 560),
+          ],
+          2 => [
+            label('Nội dung thư', 360, 410),
+            label('Nhận', 360, 1210),
+          ],
+          3 => [
+            label('Thư tín', 360, 410),
+            label('Thư hiện tại: 3/7', 360, 470),
+          ],
+          _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectDailyMail(
+      tapGameBack: () async => fail('Should close Thư tín dialog via closeDialog'),
+      closeDialog: () async {
+        closedModal++;
+        step = 4;
+        return true;
+      },
+    );
+    expect(closedModal, 1);
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('runGovernmentAffairs opens Sư gia even when Xuất Phủ is missing and footer tabs merge', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Su gia', 110, 1020),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+            label('Xử lý chính vụ(37/12)', 220, 1410),
+          ],
+          1 => [
+            label('Xử lý chính vụ', 360, 100),
+            label('Sự kiện chính vụ: 1/18', 360, 420),
+            label('Chính Tích+16', 360, 920),
+          ],
+          2 => [
+            label('Xử lý chính vụ', 360, 100),
+            label('Chưa có chính vụ cần xử lý', 360, 500),
+          ],
+          3 => [
+            label('Su gia', 110, 1020),
+            label('Hoa An', 340, 1000),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+          4 => [
+            label('Kinh doanh tư sản', 360, 100),
+            label('Hồi phục', 560, 480),
+            label('Hồi phục', 560, 820),
+            label('Hồi phục', 560, 1160),
+          ],
+          5 => [
+            label('Su gia', 110, 1020),
+            label('Tri Kỷ', 520, 1000),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+          6 => [
+            label('Chưa kết giao', 260, 180),
+            label('Tình cảm', 400, 180),
+            label('Tinh lực: 00:10:00', 120, 1480),
+            label('Hồi phục', 600, 1540),
+          ],
+          7 => [
+            label('Su gia', 110, 1020),
+            label('Hài Nhi', 600, 1170),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+          8 => [
+            label('Hài nhi của tôi', 360, 100),
+            label('Chỗ hiện tại: 5/10', 550, 1000),
+            label('Hồi phục nhanh', 60, 1540),
+          ],
+          _ => [
+            label('Su gia', 110, 1020),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+        };
+      }
+      expect(call.method, 'gameGesture');
+      step++;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runEstate(
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+      recordActivity: (_, _) async {},
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('openAccountMenu dismisses 8.1 version changelog slides before entering Phủ Trạch', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Xuất Phủ', 670, 60),
+            label('Phủ Trạch', 220, 1560),
+            label('8.1 Nội Dung Phiên Bản', 360, 390),
+            label('Sau khi đọc tất cả nội dung có thể nhận thưởng', 360, 1375),
+          ],
+          1 => [
+            label('Xuất Phủ', 670, 60),
+            label('8.1 Nội Dung Phiên Bản', 360, 390),
+            label('Vào Game', 360, 1205),
+            label('Sau khi đọc tất cả nội dung có thể nhận thưởng', 360, 1375),
+          ],
+          2 => [
+            label('Xuất Phủ', 670, 60),
+            label('Phủ Trạch', 220, 1560),
+          ],
+          3 => [
+            label('Thông tin người chơi', 360, 200),
+            label('Cài đặt', 360, 1100),
+          ],
+          4 => [
+            label('Thông tin tài khoản', 360, 200),
+            label('Đổi server', 360, 900),
+          ],
+          5 => [
+            label('Vào Game', 360, 1200),
+            label('Đổi tài khoản', 90, 1385),
+          ],
+          _ => [
+            label('Đăng nhập Google', 360, 900),
+            label('Đăng nhập Facebook', 360, 760),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((
+          x: (args['x'] as num).toDouble(),
+          y: (args['y'] as num).toDouble(),
+        ));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    var avatarTapped = false;
+    final screen = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async {
+        avatarTapped = true;
+        step++;
+        return true;
+      },
+    );
+    expect(avatarTapped, isTrue);
+    expect(screen, isNotEmpty);
+    expect(taps.length, 5);
+    expect(taps[0].x, greaterThan(650));
+    expect(taps[0].y, inInclusiveRange(700, 950));
+    expect(taps[1].x, closeTo(360, 5));
+    expect(taps[1].y, closeTo(1205, 5));
+  });
+
+  test('runEstate taps Tri Kỷ and Hài Nhi speech bubbles directly', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 11,
+      'bottom': y + 11,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Su gia', 110, 1020),
+            label('Môn Khách', 90, 1560),
+            label('Phủ Trạch', 220, 1560),
+            label('Kinh Thành', 360, 1560),
+          ],
+          1 => [
+            label('Xử lý chính vụ', 360, 100),
+            label('Chưa có chính vụ cần xử lý', 360, 500),
+          ],
+          2 => [
+            label('Hoa An', 340, 1000),
+            label('Môn Khách', 90, 1560),
+            label('Phủ Trạch', 220, 1560),
+            label('Kinh Thành', 360, 1560),
+          ],
+          3 => [
+            label('Kinh doanh tư sản', 360, 100),
+            label('Hồi phục', 560, 480),
+            label('Hồi phục', 560, 820),
+            label('Hồi phục', 560, 1160),
+          ],
+          4 => [
+            label('Gió lớn rồi, mau', 530, 845),
+            label('Tri Kỷ', 529, 1068),
+            label('Môn Khách', 90, 1560),
+            label('Phủ Trạch', 220, 1560),
+            label('Kinh Thành', 360, 1560),
+          ],
+          5 => [
+            label('Chưa kết giao', 260, 180),
+            label('Tình cảm', 400, 180),
+            label('Tinh lực: 00:10:00', 120, 1480),
+            label('Hồi phục', 600, 1540),
+          ],
+          6 => [
+            label('Phụ thân ~', 670, 1055),
+            label('Hài Nhi', 600, 1170),
+            label('Môn Khách', 90, 1560),
+            label('Phủ Trạch', 220, 1560),
+            label('Kinh Thành', 360, 1560),
+          ],
+          7 => [
+            label('Hài nhi của tôi', 360, 100),
+            label('Chỗ hiện tại: 5/10', 550, 1000),
+            label('Hồi phục nhanh', 60, 1540),
+          ],
+          _ => [
+            label('Su gia', 110, 1020),
+            label('Môn Khách', 90, 1560),
+            label('Phủ Trạch', 220, 1560),
+            label('Kinh Thành', 360, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((
+          x: (args['x'] as num).toDouble(),
+          y: (args['y'] as num).toDouble(),
+        ));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runEstate(
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+      recordActivity: (_, _) async {},
+    );
+    expect(res.outcome, TaskOutcome.noFreeAttempts);
+    expect(taps.any((t) => (t.x - 530).abs() < 1 && (t.y - 845).abs() < 1), isTrue);
+    expect(taps.any((t) => (t.x - 670).abs() < 1 && (t.y - 1055).abs() < 1), isTrue);
+  });
+
+  test('openAccountMenu retries avatar tap when first attempt stays in Phủ Trạch', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 || 1 => [label('Xuất Phủ', 670, 60), label('Phủ Trạch', 220, 1560)],
+          2 => [label('Thông tin người chơi', 360, 200), label('Cài đặt', 95, 1550)],
+          3 => [label('Thông tin tài khoản', 360, 200), label('Đổi server', 550, 805)],
+          4 => [label('Vào Game', 360, 1200), label('Đổi tài khoản', 90, 1385)],
+          _ => [label('Đăng nhập Google', 360, 900), label('Đăng nhập Facebook', 360, 760)],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    var avatarTries = 0;
+    final screen = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async {
+        avatarTries++;
+        step = avatarTries >= 2 ? 2 : 1;
+        return true;
+      },
+    );
+    expect(avatarTries, 2);
+    expect(screen, isNotEmpty);
+  });
+
+  test('runConfidants handles merged tabs, checkbox glyph, and two-line Truyền gọi nhanh', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 120, int h = 24}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - h ~/ 2,
+      'bottom': y + h ~/ 2,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Đã kết giao Chưa kết giao Tình cảm', 280, 110, w: 420),
+            label('Tinh lực: 9 / 9', 105, 1525, w: 180),
+            label('Truyền gọi nhanh v', 120, 1560, w: 200),
+            label('Truyền gọi', 635, 1542, w: 130, h: 20),
+            label('nhanh', 635, 1566, w: 90, h: 20),
+          ],
+          1 => [
+            label('Truyền gọi nhanh sẽ không sinh con, có tiếp tục không?', 360, 770, w: 500),
+            label('Xác nhận', 270, 915),
+            label('Hủy', 530, 915),
+          ],
+          2 => [
+            label('Truyền gọi nhanh không sinh con', 360, 220, w: 360),
+            label('EXP tri kỷ +2741', 210, 500, w: 200),
+          ],
+          3 => [
+            label('Đã kết giao Chưa kết giao Tình cảm', 280, 110, w: 420),
+            label('Tinh lực: 00:29:30', 110, 1525, w: 180),
+            label('Hồi phục sức lực', 635, 1554, w: 130),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runConfidants(
+      openConfidants: () async => true,
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 9);
+    expect(taps[0].x, closeTo(635, 2));
+    expect(taps[0].y, closeTo(1554, 4));
+  });
+
+  test('runConfidants falls back to fixed button area and runVisits tolerates checkbox glyph', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 120, int h = 24}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - h ~/ 2,
+      'bottom': y + h ~/ 2,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Chưa kết giao Tình cảm', 340, 110, w: 300),
+            label('Tri Kỷ hết duyên: 0', 590, 210, w: 220),
+            label('Tinh lực: 3 / 9', 105, 1525, w: 180),
+            label('Truyền gọi nhanh v', 120, 1560, w: 200),
+          ],
+          1 => [
+            label('Chưa kết giao Tình cảm', 340, 110, w: 300),
+            label('Tinh lực: 00:29:30', 110, 1525, w: 180),
+            label('Hồi phục sức lực', 635, 1554, w: 130),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Môn Khách Phủ Trạch Kinh Thành', 180, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final conf = await engine.runConfidants(
+      openConfidants: () async => true,
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(conf.outcome, TaskOutcome.completed);
+    expect(conf.confirmedAttempts, 3);
+    expect(taps[0].x, greaterThan(600));
+    expect(taps[0].y, inInclusiveRange(1535, 1575));
+  });
+
+  test('openAccountMenu uses 2x systemBack + Xác định when preferQuickBackExit is true', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var backs = 0;
+    var confirmedExit = false;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      switch (call.method) {
+        case 'systemBack':
+          backs++;
+          return true;
+        case 'scanGame':
+          if (backs == 0) {
+            return [label('Xuất Phủ', 670, 60), label('Phủ Trạch', 220, 1560)];
+          }
+          if (!confirmedExit) {
+            return [
+              label('Xuất Phủ', 670, 60),
+              label('Có muốn trở về giao diện chọn server?', 360, 815),
+              label('Xác định', 270, 915),
+              label('Huỷ', 530, 915),
+            ];
+          }
+          if (confirmedExit) {
+            return [label('Đăng nhập Google', 360, 900), label('Đăng nhập Facebook', 360, 760)];
+          }
+          return [];
+        case 'gameGesture':
+          confirmedExit = true;
+          return true;
+        default:
+          return true;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    var avatarCalled = false;
+    final form = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async {
+        avatarCalled = true;
+        return false;
+      },
+      preferQuickBackExit: true,
+    );
+    expect(backs, 1);
+    expect(confirmedExit, isTrue);
+    expect(avatarCalled, isFalse);
+    expect(form, isNotEmpty);
+  });
+
+  test('recoverToEstate cancels return-to-server dialog with Hủy and returns to estate', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var cancelledExit = false;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        if (!cancelledExit) {
+          return [
+            label('Xuất Phủ', 670, 60),
+            label('Phủ Trạch', 220, 1560),
+            label('Có muốn trở về giao diện chọn server?', 360, 815),
+            label('Xác định', 270, 915),
+            label('Huỷ', 530, 915),
+          ];
+        }
+        return [label('Xuất Phủ', 670, 60), label('Phủ Trạch', 220, 1560)];
+      }
+      if (call.method == 'gameGesture') {
+        expect(call.arguments['x'], closeTo(530, 2));
+        cancelledExit = true;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final recovered = await engine.recoverToEstate(
+      tapGameBack: () async => true,
+      closeDialog: () async => false,
+    );
+    expect(cancelledExit, isTrue);
+    expect(recovered, isTrue);
+  });
+
+  test('runVisits taps blank space to dismiss completion overlay before checking stamina', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 120}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 360, 1560),
+            label('Thăm hỏi', 520, 900),
+          ],
+          1 => [
+            label('Thăm hỏi', 360, 100),
+            label('Thể lực: 5/5', 110, 1500),
+            label('Thăm nhanh v', 120, 1555, w: 180),
+            label('Thăm nhanh', 620, 1555, w: 150),
+          ],
+          2 => [
+            label('Chúc mừng nhận được', 360, 260, w: 280),
+          ],
+          3 => [
+            label('Thăm hỏi', 360, 100),
+            label('Thể lực: 00:29:45', 110, 1500),
+            label('Hồi phục thể lực', 620, 1555, w: 160),
+            label('Thăm nhanh v', 120, 1555, w: 180),
+          ],
+          4 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 360, 1560),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Phủ Trạch', 220, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runVisits(
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 5);
+    expect(taps[2].x, closeTo(620, 2));
+    expect(taps[2].y, closeTo(1555 * 0.90, 2));
+  });
+
+  test('craftFreeEquipment dismisses reward via description line when gold title misses OCR', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 140}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 360, 1560),
+            label('Binh Khố', 560, 960),
+          ],
+          1 => [
+            label('Binh Khố', 360, 70),
+            label('Chế tạo 1 lần', 310, 1465),
+            label('Chế tạo 10 lần', 570, 1465),
+            label('Miễn phí hôm nay: 1/1', 310, 1540),
+          ],
+          2 => [
+            label('Binh Khố', 360, 70),
+            label('*Đồ bảo hộ có thể mặc và có hiệu lực trong chi tiết Môn Khách', 360, 1060, w: 620),
+            label('Chế tạo 1 lần', 310, 1465),
+            label('Chế tạo 10 lần', 570, 1465),
+            label('Miễn phí hôm nay: 0/1', 310, 1540),
+          ],
+          3 => [
+            label('Binh Khố', 360, 70),
+            label('Chế tạo 1 lần', 310, 1465),
+            label('Chế tạo 10 lần', 570, 1465),
+            label('Miễn phí hôm nay: 0/1', 310, 1540),
+          ],
+          4 => [
+            label('Về Phủ', 665, 110),
+            label('Kinh Thành', 360, 1560),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Phủ Trạch', 220, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = call.arguments as Map;
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.craftFreeEquipment(
+      limit: 3,
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.noFreeAttempts);
+    expect(res.confirmedAttempts, 1);
+    expect(taps[2].x, closeTo(360, 5));
+    expect(taps[2].y, inInclusiveRange(1100, 1300));
+  });
+
+  test('loginSavedProfile selects OCR-garbled saved row and accepts clipped input box email', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 220}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Đăng nhập tài khoản game', 360, 538),
+            label('ducthinhpham57O@gmai1.com', 330, 825, w: 380),
+            label('Thời gian đăng nhập 8 giờ trước', 330, 860, w: 360),
+          ],
+          1 => [
+            label('Đăng nhập tài khoản game', 360, 538),
+            label('ducthinhpham570@gm', 330, 712, w: 320),
+            label('Quên mật khẩu', 480, 930),
+            label('Đăng nhập', 360, 1050),
+          ],
+          2 => [
+            label('VNM-S565', 360, 1080),
+            label('Vào Game', 360, 1190),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110),
+            label('Phủ Trạch', 220, 1560),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final outcome = await engine.loginSavedProfile(
+      const AccountProfile(username: 'ducthinhpham570@gmail.com', server: 565),
+      tapAvatar: () async => true,
+      tapGameLoginButton: (_) async => true,
+      tapSavedAccountsArrow: (_) async => true,
+    );
+    expect(outcome, TaskOutcome.completed);
+  });
+
+  test('openAccountMenu dismisses exit-game and server-list dialogs without systemBack', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var backCount = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 14,
+      'bottom': y + 14,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Nhắc', 360, 620),
+            label('Bạn có thực sự muốn thoát game?', 360, 740, w: 380),
+            label('Hủy', 240, 880, w: 100),
+            label('Xác nhận', 480, 880, w: 120),
+          ],
+          1 => [
+            label('Danh Sách Server', 360, 396),
+            label('Danh sách Server', 360, 454),
+            label('Server của tôi', 145, 508),
+          ],
+          2 => [
+            label('VNM-S563', 360, 1080),
+            label('Vào Game', 360, 1190),
+            label('Đổi tài khoản', 80, 1380),
+          ],
+          _ => [
+            label('Đăng nhập Facebook', 360, 800, w: 280),
+            label('Đăng nhập Google', 360, 900, w: 280),
+          ],
+        };
+      }
+      if (call.method == 'systemBack') {
+        backCount++;
+        return true;
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final picker = await engine.openAccountMenu(
+      tapRecognizedAvatar: () async => true,
+      preferQuickBackExit: true,
+    );
+    expect(backCount, 0);
+    expect(picker.any((e) => e.text == 'Đăng nhập Google'), isTrue);
+    expect(taps[0].x, closeTo(240, 2)); // Hủy exit dialog
+    expect(taps[1].x, closeTo(664.5, 5)); // Red X on Danh sách Server
+    expect(taps[2].x, closeTo(80, 2)); // Đổi tài khoản
+  });
+
+  test('selectServerAndEnter accepts Đố Sever OCR and clan-tagged character name', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('VNM-S563', 360, 1085),
+            label('Đố Sever', 525, 1085, w: 100),
+            label('Vào Game', 360, 1190),
+          ],
+          1 || 2 => [
+            label('Danh sách Server', 360, 454),
+            label('Server của tôi', 145, 508),
+            label('VNM-S565', 435, 630, w: 110),
+            label('『H』 Tống Ân', 330, 660, w: 180),
+          ],
+          _ => [
+            label('VNM-S565', 360, 1085),
+            label('Vào Game', 360, 1190),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final ok = await engine.selectServerAndEnter(
+      const AccountProfile(
+        username: 'ducthinhpham570@gmail.com',
+        server: 565,
+        character: 'Tống Ân',
+      ),
+    );
+    expect(ok, isTrue);
+  });
+
+  test('recoverToEstate cancels exit dialog and returns false on Danh sách Server', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return step == 0
+            ? [
+                label('Bạn có thực sự muốn thoát game?', 360, 740, w: 360),
+                label('Hủy', 240, 880, w: 100),
+              ]
+            : [
+                label('Danh sách Server', 360, 454),
+                label('Server của tôi', 145, 508),
+              ];
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final ok = await GameEngine().recoverToEstate(
+      tapGameBack: () async => false,
+      closeDialog: () async => false,
+    );
+    expect(ok, isFalse);
+    expect(taps.length, 1);
+    expect(taps.single.x, closeTo(240, 2));
+  });
+
+  test('openAccountMenu dismisses 3-day promo banner even when Xuất Phủ is hidden', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 14,
+      'bottom': y + 14,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return step == 0
+            ? [
+                label('3 ngày sau nhắc lại', 530, 1292, w: 220),
+              ]
+            : [
+                label('Xuất Phủ', 665, 110, w: 100),
+                label('Phủ Trạch', 220, 1560, w: 120),
+              ];
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    var avatarTapped = false;
+    final res = await GameEngine().openAccountMenu(
+      tapRecognizedAvatar: () async {
+        avatarTapped = true;
+        return false;
+      },
+    );
+    expect(res, isEmpty);
+    expect(avatarTapped, isTrue);
+    expect(taps.single.x, closeTo(662.4, 2));
+    expect(taps.single.y, closeTo(410.8, 2));
+  });
+
+  test('runEstate handles Hài Nhi OCR typo Hôjphục + nhanh cleanly as exhausted', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var state = 'estate';
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (state) {
+          'estate' => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+            label('Sư gia', 240, 900, w: 100),
+            label('Hoa An', 360, 1000, w: 100),
+            label('Gió lớn rồi, mau', 520, 845, w: 180),
+            label('Phụ thân ~', 640, 1055, w: 140),
+          ],
+          'sg' => [
+            label('Xử lý chính vụ', 360, 100),
+            label('Chưa có chính vụ cần xử lý', 360, 500, w: 300),
+          ],
+          'ha' => [
+            label('Kinh doanh tư sản', 360, 100),
+            label('Hồi phục', 560, 480),
+            label('Hồi phục', 560, 820),
+            label('Hồi phục', 560, 1160),
+          ],
+          'tk' => [
+            label('Chưa kết giao', 260, 180),
+            label('Tình cảm', 400, 180),
+            label('Tinh lực: 00:10:00', 120, 1480, w: 220),
+            label('Hồi phục', 600, 1540),
+          ],
+          'hn' => [
+            label('Hài nhi của tôi', 360, 105, w: 220),
+            label('Chỗ hiện tại: 6/6', 580, 985, w: 180),
+            label('Hôjphục', 70, 1525, w: 110),
+            label('nhanh', 70, 1550, w: 80),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final y = (call.arguments['y'] as num).toDouble();
+        if (state == 'estate') {
+          if ((y - 900).abs() < 30) {
+            state = 'sg';
+          } else if ((y - 1000).abs() < 30) {
+            state = 'ha';
+          } else if ((y - 845).abs() < 30) {
+            state = 'tk';
+          } else if ((y - 1055).abs() < 30) {
+            state = 'hn';
+          }
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runEstate(
+      tapGameBack: () async {
+        state = 'estate';
+        return true;
+      },
+      recordActivity: (_, _) async {},
+    );
+    expect(res.outcome, TaskOutcome.noFreeAttempts);
+    expect(res.confirmedAttempts, 0);
+  });
+
+  test('runQuickResourceTask drags slider thumb left from 100 and accepts Thảo phạt same Vòng thứ', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var draggedLeft = false;
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+            label('Thảo Phạt', 205, 845),
+          ],
+          1 => [
+            label('Thảo phạt', 360, 110),
+            label('Vòng thứ 1', 360, 300),
+            label('Thảo phạt nhanh', 68, 1545),
+          ],
+          2 => [
+            label('Thảo phạt nhanh', 360, 588, w: 220),
+            label('Hãy chọn số lượt mà bạn muốn đẩy tới:', 310, 725, w: 420),
+            label('100', 450, 800, w: 60),
+            label('Binh lính tiêu hao: 5.283b/50.17b', 360, 915, w: 360),
+            label('Thảo phạt', 360, 1020, w: 130),
+          ],
+          3 => [
+            label('Thảo phạt nhanh', 360, 588, w: 220),
+            label('Hãy chọn số lượt mà bạn muốn đẩy tới:', 310, 725, w: 420),
+            label('1', 150, 800, w: 40),
+            label('Binh lính tiêu hao: 780000/50.17b', 360, 915, w: 360),
+            label('Thảo phạt', 360, 1020, w: 130),
+          ],
+          4 => [
+            label('Thảo phạt nhanh 1 lượt phạm nhân', 360, 760, w: 340),
+          ],
+          5 => [
+            label('Thảo phạt', 360, 110),
+            label('Vòng thứ 1', 360, 300),
+            label('Thảo phạt nhanh', 68, 1545),
+          ],
+          6 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        if (args['endX'] != null && (args['endX'] as num) < (args['x'] as num)) {
+          draggedLeft = true;
+        }
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runQuickResourceTask(
+      task: 'Thảo phạt',
+      limit: 1,
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(draggedLeft, isTrue);
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('runVisits dismisses reward overlay even when Thể lực timer shows behind it', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+            label('Thăm hỏi', 350, 835),
+          ],
+          1 => [
+            label('Thăm hỏi', 360, 108),
+            label('Thể lực: 7/7', 120, 1490, w: 180),
+            label('Thăm nhanh', 190, 1545),
+            label('Thăm nhanh', 605, 1540),
+          ],
+          2 => [
+            label('Thăm hỏi', 360, 108),
+            label('Ngân lượng + 38545063', 320, 510, w: 280),
+            label('Từ Oanh Oanh Độ thân mật + 1', 340, 580, w: 320),
+            label('Thể lực: 00:30:00', 140, 1490, w: 200),
+            label('Thăm nhanh', 190, 1545),
+            label('Hồi phục thể lực', 605, 1540),
+          ],
+          3 => [
+            label('Thăm hỏi', 360, 108),
+            label('Thể lực: 00:29:58', 140, 1490, w: 200),
+            label('Thăm nhanh', 190, 1545),
+            label('Hồi phục thể lực', 605, 1540),
+          ],
+          4 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final res = await engine.runVisits(
+      tapGameBack: () async {
+        step++;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 7);
+    expect(taps.any((t) => (t.x - 605).abs() < 3 && t.y < 1400), isTrue);
+  });
+
+  test('collectRankingWorship returns noFreeAttempts cleanly when dimmed Bái nhanh does not open reward', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+            label('Xếp Hạng', 515, 1300),
+          ],
+          1 || 2 => [
+            label('BXH Server', 360, 100),
+            label('Bảng Thế Lực', 100, 180),
+            label('Bái nhanh', 600, 1550),
+          ],
+          3 => [
+            label('Về Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 250, 1560, w: 120),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectRankingWorship(
+      tapGameBack: () async {
+        step = 3;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.noFreeAttempts);
+    expect(res.confirmedAttempts, 0);
+  });
+
+  test('matchesText and foldVietnamese handle macron Vē Phủ and live Kinh Thành OCR variants', () {
+    final engine = GameEngine();
+    expect(engine.foldVietnamese('Vē Phủ'), 've phu');
+    expect(engine.matchesText('Vē Phủ', 'Về Phủ'), isTrue);
+    expect(engine.matchesText('Tho Phat', 'Thảo Phạt'), isTrue);
+    expect(engine.matchesText('PeuDay', 'Lưu Đày'), isTrue);
+    expect(engine.matchesText('SThong Theong', 'Thông Thương'), isTrue);
+    expect(engine.matchesText('ATkong Theong', 'Thông Thương'), isTrue);
+    expect(engine.matchesText('Thong Thiomg', 'Thông Thương'), isTrue);
+    expect(engine.matchesText('TàngKinkCac', 'Tàng Kinh Các'), isTrue);
+    expect(engine.matchesText('TangKinkkCks', 'Tàng Kinh Các'), isTrue);
+    expect(engine.matchesText('SThm Ho', 'Thăm Hỏi'), isTrue);
+  });
+
+  test('runConfidants parses pipe energy 7|7 and trailing dot on ngầu nhien.', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Đã kết giao', 90, 140),
+            label('Tri kỷ hiện tại: 37', 330, 210),
+            label('Tinh lực: 7|7', 90, 1490),
+            label('Truyền gọi nhanh', 100, 1545),
+            label('Truyền goi', 630, 1525),
+            label('ngầu nhien.', 630, 1555),
+          ],
+          1 => [
+            label('Đã kết giao', 90, 140),
+            label('Tri kỷ hiện tại: 37', 330, 210),
+            label('Tinh lực: 7|7', 90, 1490),
+            label('Truyền gọi nhanh', 100, 1545),
+            label('Truyền gọi nhanh', 630, 1540),
+          ],
+          2 => [
+            label('Đã kết giao', 90, 140),
+            label('Tri kỷ hiện tại: 37', 330, 210),
+            label('Tinh lực: 00:15:00', 110, 1490),
+            label('Hồi phục', 630, 1540),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().runConfidants(
+      openConfidants: () async => true,
+      tapGameBack: () async {
+        step = 3;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 7);
+  });
+
+  test('inviteLibraryTutor falls back to Kinh Thành tab when Xuất Phủ drops and matches TangKinkkCks + Vē Phủ', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 160}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('HoaAn', 320, 920),
+            label('Môn Khách', 60, 1560, w: 110),
+            label('Phủ Trạch', 175, 1560, w: 110),
+            label('Kinh Thành', 290, 1560, w: 110),
+            label('Phụ Bản', 500, 1560, w: 100),
+          ],
+          1 => [
+            label('Vē Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 290, 1560, w: 120),
+            label('TangKinkkCks', 605, 775),
+          ],
+          2 => [
+            label('Tàng Kinh Các', 360, 108),
+            label('Phụ đạo', 360, 1480),
+          ],
+          3 => [
+            label('Tàng Kinh Các', 360, 108),
+            label('Đã mời đồng minh phụ đạo trong chat liên minh', 360, 800, w: 400),
+          ],
+          4 => [
+            label('Vē Phủ', 665, 110, w: 100),
+            label('Kinh Thành', 290, 1560, w: 120),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 175, 1560, w: 110),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().inviteLibraryTutor(
+      tapGameBack: () async {
+        step = 4;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('runEstateBusiness accepts Trungthnu / nhanh with wider vertical gap', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    Map<String, Object> label(String text, int x, int y, {int w = 140, int h = 20}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - h ~/ 2,
+      'bottom': y + h ~/ 2,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Kinh doanh tư sản', 360, 110),
+            label('Kinh doanh', 575, 495),
+            label('Kinh doanh', 575, 845),
+            label('Kinh doanh', 575, 1200),
+            label('Trungthnu', 60, 1525, h: 12),
+            label('nhanh', 62, 1556, h: 12),
+          ],
+          1 => [
+            label('Kinh doanh tư sản', 360, 110),
+            label('Hồi phục', 575, 495),
+            label('Hồi phục', 575, 845),
+            label('Hồi phục', 575, 1200),
+          ],
+          _ => [
+            label('Xuất Phủ', 665, 110, w: 100),
+            label('Phủ Trạch', 220, 1560, w: 120),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().runEstateBusiness(
+      openEstateBusiness: () async => true,
+      tapGameBack: () async {
+        step = 2;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
   });
 }

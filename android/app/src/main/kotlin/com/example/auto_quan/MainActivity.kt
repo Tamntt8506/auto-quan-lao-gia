@@ -1,6 +1,9 @@
 package com.example.auto_quan
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -12,9 +15,14 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
 
+    companion object {
+        private const val REQUEST_MEDIA_PROJECTION = 4201
+    }
+
     private val CHANNEL = "auto_quan/accessibility"
     private var methodChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingCapturePermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -101,46 +109,107 @@ class MainActivity : FlutterActivity() {
                             null
                         )
                     } else {
-                        startActivity(gameIntent)
+                        val alreadyForeground = service.isGameForeground()
+                        if (!alreadyForeground) {
+                            gameIntent.addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                            )
+                            startActivity(gameIntent)
+                        }
 
-                        android.os.Handler(
-                            android.os.Looper.getMainLooper()
-                        ).postDelayed({
+                        fun tryRecognize(attempt: Int) {
                             service.recognizeGameScreen { detected, failure ->
-                                if (detected == null) {
+                                if (detected != null) {
+                                    android.util.Log.i(
+                                        "TLQLG_OCR",
+                                        detected.joinToString(" | ") { item ->
+                                            val b = item.bounds
+                                            "${item.text}@(${b?.centerX()},${b?.centerY()})"
+                                        }
+                                    )
+                                    result.success(
+                                        detected.map { it.text.trim() }
+                                            .filter { it.isNotEmpty() }
+                                            .take(40)
+                                    )
+                                } else if (attempt < 10) {
+                                    mainHandler.postDelayed({ tryRecognize(attempt + 1) }, 600L)
+                                } else {
                                     result.error(
                                         "OCR_FAILED",
                                         failure,
                                         null
                                     )
-                                } else {
-                                    val words = detected.map {
-                                        it.text.trim().lowercase(java.util.Locale.ROOT)
-                                    }
-                                    val labels = listOf(
-                                        "Đăng nhập tài khoản game", "Quên mật khẩu",
-                                        "Đăng nhập Facebook", "Đăng nhập Google",
-                                        "Đăng ký", "Đăng nhập"
-                                    )
-                                    result.success(labels.filter { label ->
-                                        val target = label.lowercase(java.util.Locale.ROOT)
-                                        words.any { it == target || it.endsWith(" $target") }
-                                    })
                                 }
                             }
-                        }, 20000)
+                        }
+
+                        mainHandler.postDelayed(
+                            { tryRecognize(0) },
+                            if (alreadyForeground) 900L else 1800L
+                        )
                     }
                 }
                 "openGame" -> {
+                    val service = AutoAccessibilityService.instance
                     val intent = packageManager.getLaunchIntentForPackage(
                         "com.szckhd.jwgly.azvn"
                     )
-                    if (intent == null ||
-                        AutoAccessibilityService.instance == null) {
+                    if (intent == null || service == null) {
+                        result.success(false)
+                    } else if (service.isGameForeground()) {
+                        result.success(true)
+                    } else {
+                        intent.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                        try {
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
+
+                "systemBack" -> {
+                    val service = AutoAccessibilityService.instance
+                    result.success(
+                        service?.performGlobalAction(
+                            android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                        ) == true
+                    )
+                }
+
+                "needsScreenCapturePermission" -> {
+                    result.success(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+                            !ScreenCaptureHelper.isReady
+                    )
+                }
+
+                "requestScreenCapturePermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+                        ScreenCaptureHelper.isReady
+                    ) {
+                        result.success(true)
+                    } else if (pendingCapturePermissionResult != null) {
                         result.success(false)
                     } else {
-                        startActivity(intent)
-                        result.success(true)
+                        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
+                            as? MediaProjectionManager
+                        if (manager == null) {
+                            result.success(false)
+                        } else {
+                            pendingCapturePermissionResult = result
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(
+                                manager.createScreenCaptureIntent(),
+                                REQUEST_MEDIA_PROJECTION
+                            )
+                        }
                     }
                 }
 
@@ -230,24 +299,14 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "hideOverlay" -> {
-                    val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                        action = FloatingOverlayService.ACTION_HIDE
-                    }
-                    startService(intent)
+                    FloatingOverlayService.hideOverlay()
                     result.success(true)
                 }
 
                 "updateOverlayStatus" -> {
                     val status = call.argument<String>("status") ?: "Sẵn sàng"
                     val running = call.argument<Boolean>("running") ?: false
-                    if (FloatingOverlayService.isRunning) {
-                        val intent = Intent(this, FloatingOverlayService::class.java).apply {
-                            action = FloatingOverlayService.ACTION_UPDATE_STATUS
-                            putExtra(FloatingOverlayService.EXTRA_STATUS, status)
-                            putExtra(FloatingOverlayService.EXTRA_RUNNING, running)
-                        }
-                        startService(intent)
-                    }
+                    FloatingOverlayService.updateStatus(status, running)
                     result.success(true)
                 }
 
@@ -256,7 +315,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            val pending = pendingCapturePermissionResult
+            pendingCapturePermissionResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_START
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_DATA, data)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent)
+                } else {
+                    startService(serviceIntent)
+                }
+                pending?.success(true)
+            } else {
+                pending?.success(false)
+            }
+        }
+    }
+
     override fun onDestroy() {
+        pendingCapturePermissionResult = null
         FloatingOverlayService.commandListener = null
         methodChannel = null
         super.onDestroy()

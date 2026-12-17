@@ -47,6 +47,7 @@ class AutoScheduler {
   String? activeProfile;
   String? activeTask;
   String status = 'Idle';
+  final List<String> skippedReasons = [];
   String key(AccountProfile p) => jsonEncode([p.username, p.server]);
 
   Future<void> load() async {
@@ -186,6 +187,7 @@ class AutoScheduler {
     Map<String, int> requestedLimits = const {},
     required void Function() onUpdate,
     String? Function(AccountProfile)? verifiedGameDay,
+    Future<bool> Function()? recoverAfterFailure,
   }) async {
     if (_busy) return;
     for (final task in tasks.where(configurableLimits.contains)) {
@@ -197,6 +199,7 @@ class AutoScheduler {
     final limits = Map<String, int>.of(requestedLimits);
     _busy = true;
     running = true;
+    skippedReasons.clear();
     final queue = profiles.where((p) => p.selected).toList();
     final selectedTasks = List<String>.of(tasks);
     final checkedThisRun = <String, Set<String>>{};
@@ -235,7 +238,14 @@ class AutoScheduler {
             await _block(p); onUpdate(); continue;
           }
           if (!running) break;
-          if (result != TaskOutcome.completed) { status = 'Login needs review'; running = false; break; }
+          if (result != TaskOutcome.completed) {
+            checkedThisRun.putIfAbsent(id, () => <String>{}).addAll(selectedTasks);
+            skippedAnyTask = true;
+            skippedReasons.add('${p.username} (Đăng nhập)');
+            await recoverAfterFailure?.call();
+            onUpdate();
+            continue;
+          }
           for (final task in selectedTasks) {
             if (!running) break;
             if (!hasPendingTask(p, task)) continue;
@@ -293,7 +303,20 @@ class AutoScheduler {
               await save();
               onUpdate();
             } else {
-              status = 'Task needs review'; running = false; break;
+              checkedThisRun.putIfAbsent(id, () => <String>{}).add(task);
+              skippedAnyTask = true;
+              skippedReasons.add('${p.username} · $task');
+              interrupted[id] = task;
+              await save();
+              onUpdate();
+              final recovered = recoverAfterFailure == null
+                  ? true
+                  : await recoverAfterFailure();
+              if (!running) break;
+              if (!recovered) {
+                checkedThisRun[id]!.addAll(selectedTasks);
+                break;
+              }
             }
           }
         }

@@ -30,12 +30,31 @@ class FloatingOverlayService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        private var activeInstance: FloatingOverlayService? = null
+
+        private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
         var commandListener: ((String) -> Unit)? = null
         private var currentStatusText: String = "Sẵn sàng"
         private var currentAutoRunning: Boolean = false
 
         fun canDraw(context: Context): Boolean {
             return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        }
+
+        fun updateStatus(status: String, running: Boolean) {
+            currentStatusText = status
+            currentAutoRunning = running
+            mainHandler.post {
+                activeInstance?.refreshUi()
+            }
+        }
+
+        fun hideOverlay() {
+            mainHandler.post {
+                activeInstance?.stopSelf()
+            }
         }
     }
 
@@ -52,6 +71,7 @@ class FloatingOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         buildOverlayView()
     }
@@ -267,6 +287,9 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         rootView?.let {
             try {
                 windowManager?.removeView(it)

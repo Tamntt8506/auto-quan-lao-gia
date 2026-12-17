@@ -1,4 +1,5 @@
-﻿import 'game_engine.dart';
+﻿import 'dart:async';
+import 'game_engine.dart';
 import 'game_vision.dart';
 import 'auto_scheduler.dart';
 import 'remote_dashboard.dart';
@@ -47,6 +48,8 @@ class _HomePageState extends State<HomePage>
   bool accessibilityEnabled = false;
   bool canDrawOverlays = false;
   bool overlayVisible = false;
+  bool needsScreenCapturePermission = false;
+  Timer? _accessibilityRetryTimer;
 
   final scheduler = AutoScheduler();
   final gameEngine = GameEngine();
@@ -129,28 +132,57 @@ class _HomePageState extends State<HomePage>
     _syncOverlayStatus();
     gameEngine.reset();
     try {
+      await checkScreenCapturePermission();
+      if (needsScreenCapturePermission) {
+        final granted = await channel.invokeMethod<bool>(
+          'requestScreenCapturePermission',
+        ) ?? false;
+        await checkScreenCapturePermission();
+        if (!granted || needsScreenCapturePermission) {
+          if (mounted) {
+            setState(() => _autoMessage =
+                'Cần cấp quyền chụp màn hình để chạy trên Android dưới 11.');
+          }
+          return;
+        }
+      }
       await scheduler.load();
+      final libraryPrefs = _attemptPreferences ?? await SharedPreferences.getInstance();
       if (gameEngine.cancelled) return;
       if (!await gameEngine.openGame()) {
         if (mounted) setState(() => _autoMessage = 'Không mở được game.');
         return;
       }
       if (gameEngine.cancelled) return;
+      String? lastProfile;
+      String? lastTask;
       await scheduler.run(
         profiles: selectedProfiles,
         tasks: selectedTasks,
         requestedLimits: requestedLimits,
         login: (profile) async {
-          final outcome = await gameEngine.loginRecognizedProfile(profile);
-          final issue = gameEngine.loginIssue;
-          if (mounted && outcome == TaskOutcome.uncertain && issue != null) {
-            setState(() => _autoMessage = issue);
+          lastProfile = profile.username;
+          try {
+            final outcome = await gameEngine.loginRecognizedProfile(profile);
+            final issue = gameEngine.loginIssue;
+            if (mounted && outcome == TaskOutcome.uncertain && issue != null) {
+              setState(() => _autoMessage = issue);
+            }
+            return outcome;
+          } on Exception {
+            return TaskOutcome.uncertain;
           }
-          return outcome;
         },
-        execute: (profile, task, limit) => switch (task) {
+        execute: (profile, task, limit) async {
+          try {
+            return await switch (task) {
           'Phủ trạch' => gameEngine.runEstate(
             tapGameBack: gameEngine.tapGameBack,
+            recoverToEstate: () => gameEngine.recoverToEstate(
+              tapGameBack: gameEngine.tapGameBack,
+              closeDialog: gameEngine.closeModalDialog,
+              muteNotice: gameEngine.muteEstateNotice,
+            ),
             recordActivity: (activity, count) async {
               final counts = scheduler.confirmedAttempts.putIfAbsent(
                 scheduler.key(profile), () => <String, int>{},
@@ -208,20 +240,63 @@ class _HomePageState extends State<HomePage>
           ),
           'Thư viện' => gameEngine.runLibraryStudy(
             tapGameBack: gameEngine.tapGameBack,
+            preferredRetainers: libraryPrefs.getStringList(
+                  'library_retainers:${scheduler.key(profile)}',
+                ) ??
+                const <String>[],
+            onRememberRetainers: (retainers) async {
+              await libraryPrefs.setStringList(
+                'library_retainers:${scheduler.key(profile)}',
+                retainers,
+              );
+            },
           ),
           'Bảng xếp hạng' => gameEngine.collectRankingWorship(
             tapGameBack: gameEngine.tapGameBack,
           ),
           'Hòm thư' => gameEngine.collectDailyMail(
             tapGameBack: gameEngine.tapGameBack,
+            closeDialog: gameEngine.closeModalDialog,
           ),
           _ => throw StateError('Unsupported task: $task'),
+            };
+          } on Exception {
+            return (outcome: TaskOutcome.uncertain, confirmedAttempts: 0);
+          }
         },
+        recoverAfterFailure: () => gameEngine.recoverToEstate(
+          tapGameBack: gameEngine.tapGameBack,
+          closeDialog: gameEngine.closeModalDialog,
+          muteNotice: gameEngine.muteEstateNotice,
+        ),
         onUpdate: () {
+          if (scheduler.activeTask != null) lastTask = scheduler.activeTask;
+          if (scheduler.activeProfile != null) {
+            final p = selectedProfiles
+                .where((e) => scheduler.key(e) == scheduler.activeProfile)
+                .firstOrNull;
+            if (p != null) lastProfile = p.username;
+          }
           _syncOverlayStatus();
           if (mounted) setState(() {});
         },
       );
+      if (mounted && scheduler.skippedReasons.isNotEmpty) {
+        final detail = gameEngine.loginIssue?.trim();
+        setState(() {
+          _autoMessage =
+              'Đã chạy xong lượt (bỏ qua: ${scheduler.skippedReasons.join(', ')}).'
+              '${detail == null || detail.isEmpty ? '' : '\n$detail'}';
+        });
+      } else if (mounted &&
+          _autoMessage == null &&
+          (scheduler.status == 'Task needs review' ||
+              scheduler.status == 'Login needs review')) {
+        setState(() {
+          _autoMessage = gameEngine.loginIssue ??
+              'Tạm dừng ở ${lastProfile ?? 'tài khoản'} (${lastTask ?? 'tác vụ'}): chưa xác nhận được màn hình.';
+        });
+      }
     } on Exception {
       if (mounted) {
         setState(() {
@@ -390,16 +465,16 @@ class _HomePageState extends State<HomePage>
 
   final Map<String, bool> tasks = {
     'Phủ trạch': true,
+    'Thư viện': true,
     'Binh khố': true,
     'Hoàng cung': true,
+    'Thảo phạt': true,
     'Lưu đày': true,
     'Thông thương': true,
-    'Nhà lao': true,
-    'Thăm hỏi': true,
     'Tàng Kinh Các': true,
-    'Thư viện': true,
-    'Thảo phạt': true,
+    'Thăm hỏi': true,
     'Bảng xếp hạng': false,
+    'Nhà lao': true,
     'Hòm thư': false,
   };
 
@@ -503,11 +578,16 @@ class _HomePageState extends State<HomePage>
     _loadAttemptLimits();
     loadProgress();
     checkAccessibility();
+    _accessibilityRetryTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && !accessibilityEnabled) checkAccessibility();
+    });
     checkOverlay();
+    checkScreenCapturePermission();
   }
 
   @override
   void dispose() {
+    _accessibilityRetryTimer?.cancel();
     channel.setMethodCallHandler(null);
     gameEngine.stop();
     scheduler.stop();
@@ -523,6 +603,7 @@ class _HomePageState extends State<HomePage>
     if (state == AppLifecycleState.resumed) {
       checkAccessibility();
       checkOverlay();
+      checkScreenCapturePermission();
     }
   }
 
@@ -629,6 +710,41 @@ class _HomePageState extends State<HomePage>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Lỗi nút nổi: $e')),
+      );
+    }
+  }
+
+  Future<void> checkScreenCapturePermission() async {
+    try {
+      final needed = await channel.invokeMethod<bool>(
+            'needsScreenCapturePermission',
+          ) ??
+          false;
+      if (!mounted) return;
+      setState(() {
+        needsScreenCapturePermission = needed;
+      });
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() {
+        needsScreenCapturePermission = false;
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        needsScreenCapturePermission = false;
+      });
+    }
+  }
+
+  Future<void> requestScreenCapturePermission() async {
+    try {
+      await channel.invokeMethod<bool>('requestScreenCapturePermission');
+      await checkScreenCapturePermission();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lỗi quyền chụp màn hình: $e')),
       );
     }
   }
@@ -743,9 +859,19 @@ class _HomePageState extends State<HomePage>
                     child: const Text('KIỂM THỬ OCR'),
                   ),
                   TextButton(
-                    onPressed: checkAccessibility,
+                    onPressed: () {
+                      checkAccessibility();
+                      checkOverlay();
+                      checkScreenCapturePermission();
+                    },
                     child: const Text('Kiểm tra kết nối'),
                   ),
+                  if (needsScreenCapturePermission)
+                    OutlinedButton.icon(
+                      onPressed: requestScreenCapturePermission,
+                      icon: const Icon(Icons.screenshot),
+                      label: const Text('CẤP QUYỀN CHỤP MÀN HÌNH (ANDROID < 11)'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: toggleOverlay,
                     icon: Icon(

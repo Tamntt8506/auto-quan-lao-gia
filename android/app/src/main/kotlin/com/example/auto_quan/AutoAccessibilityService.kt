@@ -3,6 +3,7 @@ package com.example.auto_quan
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -18,6 +19,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private var foregroundPackage: String? = null
     private var textRecognizer: GameTextRecognizer? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastScreenshotAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -29,12 +32,12 @@ class AutoAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString()
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !pkg.isNullOrBlank()) {
-            if (pkg != packageName && !isTransientSystemPackage(pkg)) {
+            if (!isTransientSystemPackage(pkg)) {
                 foregroundPackage = pkg
             }
         } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             detectActiveAppPackage()?.let { active ->
-                if (active != packageName && !isTransientSystemPackage(active)) {
+                if (!isTransientSystemPackage(active)) {
                     foregroundPackage = active
                 }
             }
@@ -78,20 +81,51 @@ class AutoAccessibilityService : AccessibilityService() {
         return rootInActiveWindow?.packageName?.toString()
     }
 
+    private fun isGameWindowTitle(window: AccessibilityWindowInfo): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val title = window.title?.toString()?.trim() ?: return false
+        return title.replace(" ", "").equals("TaLàQuanLãoGia", ignoreCase = true)
+    }
+
     fun isGameForeground(): Boolean {
+        var sawFullscreenForeignApp = false
+        var sawOwnApp = false
+        var gameVisibleInWindows = false
+        val (maxWidth, maxHeight) = getRealScreenBounds()
+        val rect = Rect()
         try {
             val activeWindows = windows
             if (!activeWindows.isNullOrEmpty()) {
-                val hasGameWindow = activeWindows.any { w ->
-                    w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        w.root?.packageName?.toString() == GAME_PACKAGE
-                }
-                if (hasGameWindow) {
-                    foregroundPackage = GAME_PACKAGE
-                    return true
+                for (w in activeWindows) {
+                    val pkg = w.root?.packageName?.toString()
+                    if (pkg == GAME_PACKAGE ||
+                        (w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            pkg.isNullOrBlank() &&
+                            isGameWindowTitle(w))
+                    ) {
+                        gameVisibleInWindows = true
+                        continue
+                    }
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    if (pkg == packageName) {
+                        sawOwnApp = true
+                    } else if (!pkg.isNullOrBlank() && !isTransientSystemPackage(pkg)) {
+                        w.getBoundsInScreen(rect)
+                        // Ignore small floating chat heads (e.g., Zalo bubble) over the game.
+                        val coversScreen =
+                            rect.width() >= maxWidth * 0.85f &&
+                                rect.height() >= maxHeight * 0.70f
+                        if (coversScreen) {
+                            sawFullscreenForeignApp = true
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {
+        }
+        if (gameVisibleInWindows && !sawFullscreenForeignApp) {
+            foregroundPackage = GAME_PACKAGE
+            return true
         }
         val rootPkg = try {
             rootInActiveWindow?.packageName?.toString()
@@ -102,34 +136,83 @@ class AutoAccessibilityService : AccessibilityService() {
             foregroundPackage = GAME_PACKAGE
             return true
         }
-        if (rootPkg != null && rootPkg != packageName && !isTransientSystemPackage(rootPkg)) {
-            foregroundPackage = rootPkg
+        if (rootPkg == packageName) {
+            foregroundPackage = packageName
+            return false
+        }
+        if (sawFullscreenForeignApp || sawOwnApp) {
+            return false
+        }
+        if (rootPkg != null && !isTransientSystemPackage(rootPkg)) {
+            if (!gameVisibleInWindows) {
+                foregroundPackage = rootPkg
+                return false
+            }
         }
         return foregroundPackage == GAME_PACKAGE
     }
 
+    private fun getRealScreenBounds(): Pair<Float, Float> {
+        val wm = getSystemService(WINDOW_SERVICE) as? android.view.WindowManager
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                return bounds.width().toFloat() to bounds.height().toFloat()
+            } else {
+                val metrics = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(metrics)
+                if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                    return metrics.widthPixels.toFloat() to metrics.heightPixels.toFloat()
+                }
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels.toFloat() to dm.heightPixels.toFloat()
+    }
+
     fun captureGameScreen(
         callback: (android.graphics.Bitmap?, String?) -> Unit
-    ) = captureGameScreen(retryOnInterval = true, callback = callback)
+    ) = captureGameScreen(retriesLeft = 3, callback = callback)
 
     private fun captureGameScreen(
-        retryOnInterval: Boolean,
+        retriesLeft: Int,
         callback: (android.graphics.Bitmap?, String?) -> Unit
     ) {
-        if (Build.VERSION.SDK_INT < 30) {
-            callback(null, "CAPTURE_UNSUPPORTED")
-            return
-        }
         if (!isGameForeground()) {
             callback(null, "GAME_NOT_FOREGROUND_BEFORE_CAPTURE")
             return
         }
 
+        if (Build.VERSION.SDK_INT < 30) {
+            ScreenCaptureHelper.captureBitmap { bitmap, failure ->
+                if (bitmap == null) {
+                    callback(null, failure ?: "CAPTURE_UNSUPPORTED")
+                } else if (!isGameForeground()) {
+                    bitmap.recycle()
+                    callback(null, "GAME_NOT_FOREGROUND_AFTER_CAPTURE")
+                } else {
+                    callback(bitmap, null)
+                }
+            }
+            return
+        }
+
+        val elapsed = android.os.SystemClock.elapsedRealtime() - lastScreenshotAtMs
+        if (elapsed in 0 until 1050L && retriesLeft > 0) {
+            mainHandler.postDelayed({
+                captureGameScreen(retriesLeft = retriesLeft - 1, callback = callback)
+            }, 1050L - elapsed)
+            return
+        }
+
+        lastScreenshotAtMs = android.os.SystemClock.elapsedRealtime()
         takeScreenshot(
             android.view.Display.DEFAULT_DISPLAY,
             mainExecutor,
             object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
+                    lastScreenshotAtMs = android.os.SystemClock.elapsedRealtime()
                     val buffer = result.hardwareBuffer
                     val gameIsForeground = isGameForeground()
                     val bitmap = try {
@@ -157,10 +240,10 @@ class AutoAccessibilityService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    if (retryOnInterval && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                            captureGameScreen(retryOnInterval = false, callback = callback)
-                        }, 450)
+                    if (retriesLeft > 0 && errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                        mainHandler.postDelayed({
+                            captureGameScreen(retriesLeft = retriesLeft - 1, callback = callback)
+                        }, 600)
                     } else {
                         callback(null, "ANDROID_SCREENSHOT_ERROR_$errorCode")
                     }
@@ -176,7 +259,9 @@ class AutoAccessibilityService : AccessibilityService() {
             if (bitmap == null) {
                 callback(null, failure)
             } else {
-                val ocr = textRecognizer ?: GameTextRecognizer().also { textRecognizer = it }
+                val ocr = textRecognizer ?: GameTextRecognizer(applicationContext).also {
+                    textRecognizer = it
+                }
 
                 ocr.recognize(
                     bitmap,
@@ -211,11 +296,10 @@ class AutoAccessibilityService : AccessibilityService() {
             callback(false)
             return
         }
-        val bounds = resources.displayMetrics
-        if (x !in 0f..<bounds.widthPixels.toFloat() ||
-            endX !in 0f..<bounds.widthPixels.toFloat() ||
-            y !in 0f..<bounds.heightPixels.toFloat() ||
-            endY !in 0f..<bounds.heightPixels.toFloat()
+        val (maxWidth, maxHeight) = getRealScreenBounds()
+        if (!x.isFinite() || !y.isFinite() || !endX.isFinite() || !endY.isFinite() ||
+            x < 0f || x >= maxWidth || endX < 0f || endX >= maxWidth ||
+            y < 0f || y >= maxHeight || endY < 0f || endY >= maxHeight
         ) {
             callback(false)
             return
