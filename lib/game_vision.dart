@@ -40,10 +40,30 @@ extension GameVision on GameEngine {
     }
     final googleButton = google.single;
     final facebookButton = facebook.singleOrNull;
+    final directGameBtn = labels.where((label) {
+      final f = foldVietnamese(label.text);
+      return f.contains('dang nhap tai khoan') &&
+          label.y < (facebookButton?.y ?? googleButton.y);
+    }).toList();
+
     loginIssue = 'Không chụp được hộp chọn để kiểm tra nút xanh.';
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
-    if (screen == null || cancelled) return false;
+    if (screen == null || cancelled) {
+      // OCR/geometric fallback only when screenshot capture is unavailable (e.g. Android rate-limit).
+      if (!cancelled && facebookButton != null) {
+        final spacing = googleButton.y - facebookButton.y;
+        if (spacing > 0) {
+          if (directGameBtn.length == 1 &&
+              (facebookButton.y - directGameBtn.single.y - spacing).abs() <=
+                  spacing * 0.55) {
+            return gameGesture(directGameBtn.single.x, directGameBtn.single.y);
+          }
+          return gameGesture(facebookButton.x, googleButton.y - 2 * spacing);
+        }
+      }
+      return false;
+    }
 
     // On the picker, adjacent buttons are spaced about 14% of the screen width.
     final spacing = facebookButton == null

@@ -1,6 +1,7 @@
 import 'package:auto_quan/account_profile.dart';
 import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
+import 'package:auto_quan/game_vision.dart';
 import 'package:auto_quan/main.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -3600,5 +3601,38 @@ void main() {
     // Verify it closed Thư tín via the real red X (~650, 408), NOT 467!
     expect(taps.last.x, greaterThan(600));
     expect(taps.last.y, closeTo(408, 10));
+  });
+
+  test('v1.0.78: tapGameLoginChoice taps OCR-matched Đăng nhập tài khoản even with Lần trước badge and no capture', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 120,
+      'right': x + 120,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return null;
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final labels = [
+      GameText.fromMap(label('Đăng nhập tài khoản', 340, 725)),
+      GameText.fromMap(label('Đăng nhập Facebook', 360, 825)),
+      GameText.fromMap(label('Đăng nhập Google', 360, 925)),
+    ];
+    final ok = await GameEngine().tapGameLoginChoice(labels);
+    expect(ok, isTrue);
+    expect(taps.single.x, closeTo(340, 5));
+    expect(taps.single.y, closeTo(725, 5));
   });
 }

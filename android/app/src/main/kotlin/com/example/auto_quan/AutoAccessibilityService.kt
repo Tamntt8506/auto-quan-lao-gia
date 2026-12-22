@@ -206,8 +206,12 @@ class AutoAccessibilityService : AccessibilityService() {
                     if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
                         pkg == "com.android.systemui"
                     ) {
-                        // Only treat SystemUI as blocking when actively focused (notification shade/dialog),
-                        // never for passive full-screen containers like Android 15 Bubbles! or ScreenDecor.
+                        val titleLower = w.title?.toString()?.lowercase() ?: ""
+                        // Never treat Android 15/16 Bubbles! container or ScreenDecor as blocking.
+                        if (titleLower.contains("bubble") || titleLower.contains("decor")) {
+                            continue
+                        }
+                        // Only treat SystemUI as blocking when actively focused (notification shade/dialog).
                         val isActiveOverlay = w.isActive || w.isFocused
                         if (isActiveOverlay &&
                             rect.height() >= maxHeight * 0.50f &&
@@ -218,6 +222,10 @@ class AutoAccessibilityService : AccessibilityService() {
                         continue
                     }
                     if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    // A window layered behind the visible game (e.g., HONOR UniHomeLauncher) cannot cover it.
+                    if (gameVisibleInWindows && gameLayer >= 0 && w.layer <= gameLayer) {
+                        continue
+                    }
                     val aboveGame = w.isActive || w.isFocused ||
                         (!gameActiveOrFocused && gameLayer >= 0 && w.layer > gameLayer)
                     if (pkg == packageName) {
@@ -228,7 +236,14 @@ class AutoAccessibilityService : AccessibilityService() {
                             sawBlockingWindow = true
                         }
                     } else if (!pkg.isNullOrBlank() && !isTransientSystemPackage(pkg)) {
-                        // Ignore tiny floating chat heads (e.g., Zalo bubble) over the game.
+                        val pkgLower = pkg.lowercase()
+                        val titleLower = w.title?.toString()?.lowercase() ?: ""
+                        // Ignore home launchers behind the game and floating chat-head bubbles (e.g., ZaloBubbleActivity).
+                        if (gameVisibleInWindows &&
+                            (pkgLower.contains("launcher") || titleLower.contains("bubble"))
+                        ) {
+                            continue
+                        }
                         val coversMeaningfulArea =
                             rect.width() >= maxWidth * 0.45f &&
                                 rect.height() >= maxHeight * 0.30f

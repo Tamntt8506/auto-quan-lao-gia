@@ -516,7 +516,9 @@ class GameEngine {
   }
 
   bool _isAccountPicker(List<GameText> screen) =>
-      _hasLoginProvider(screen, 'google');
+      _hasLoginProvider(screen, 'google') ||
+      (_hasLoginProvider(screen, 'facebook') &&
+          screen.any((item) => containsText(item.text, 'đăng nhập tài khoản')));
 
   Future<List<GameText>> _waitForAccountScreen(
     String step,
