@@ -553,7 +553,7 @@ extension GameVision on GameEngine {
         'assets/game_vision/game_back.png',
         referenceScreenWidth: 720,
         searchRegion: const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
-        threshold: attempt == 0 ? 0.88 : 0.82,
+        threshold: attempt == 0 ? 0.89 : 0.86,
         minimumSeparation: 0.015,
       )) {
         return true;
@@ -563,13 +563,13 @@ extension GameVision on GameEngine {
         'assets/game_vision/prison_back.png',
         referenceScreenWidth: 720,
         searchRegion: const Rect.fromLTRB(0.82, 0.02, 1, 0.16),
-        threshold: attempt == 0 ? 0.85 : 0.80,
+        threshold: attempt == 0 ? 0.86 : 0.83,
         minimumSeparation: 0.015,
       )) {
         return true;
       }
       if (attempt == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
       }
     }
     return false;
