@@ -38,6 +38,19 @@ docker compose up -d --build
 Mở cổng `8787` (hoặc cấu hình Nginx + HTTPS/SSL trỏ về `127.0.0.1:8787`), sau đó bạn có thể truy cập bảng điều khiển bằng **điện thoại hoặc máy tính ở bất cứ đâu**.
 Dữ liệu tài khoản, nhóm, cấu hình và log được lưu bền vững tại `./data/tlqlg_cloud.json`.
 
+### 2B. Chạy hàng loạt nhiều acc song song trên 1 VPS Linux (Cụm 3–5 máy Android ReDroid)
+
+Để chạy song song hàng chục acc miễn phí cho nhóm bạn 24/7 mà không cần thuê nhiều Cloud Phone riêng lẻ:
+1. Thuê 1 VPS Ubuntu/Debian (tối thiểu 4 vCPU, 8GB RAM cho 3 máy Android song song).
+2. Copy file APK game *Ta Là Quan Lão Gia* và `TLQLG-v1.0.73-arm64.apk` (hoặc `-x86_64` trên VPS x86_64) vào thư mục `./apks/`.
+3. Chạy lệnh tự động:
+   ```bash
+   chmod +x deploy_redroid_vps.sh
+   sudo ./deploy_redroid_vps.sh
+   ```
+4. Dùng `scrcpy` qua SSH tunnel để mở màn hình từng máy Android (`5555`, `5556`, `5557`), đăng nhập tài khoản game trực tiếp trong game 1 lần và dán `Runner Token` vào App TLQLG.
+5. Khi có nhiều Runner online, **TLQLG Cloud tự động chia đều các tài khoản chạy song song trên toàn bộ các máy Android cùng lúc**!
+
 ---
 
 ## 3. Ghép nối Cloud Phone (LDCloud / Redfinger / UGPhone) với TLQLG Cloud

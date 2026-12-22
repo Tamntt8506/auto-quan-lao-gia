@@ -199,6 +199,7 @@
     state.accounts = accRes.accounts || [];
     state.runners = runRes.runners || [];
     state.commands = runRes.commands || [];
+    state.lanUrls = runRes.lanUrls || [];
     state.logs = logRes.logs || [];
     state.ktHistory = ktRes.history || [];
 
@@ -919,6 +920,16 @@
           </div>
         </div>
       `;
+      const rpdEl = $('cfg-runs-per-day-input');
+      const hintEl = $('cfg-runs-interval-hint');
+      if (rpdEl && hintEl) {
+        rpdEl.oninput = () => {
+          const n = Math.max(1, Math.min(100, parseInt(rpdEl.value, 10) || 1));
+          const mins = Math.round(1440 / n);
+          const h = (24 / n).toFixed(1).replace(/\.0$/, '');
+          hintEl.textContent = `→ Mỗi ${mins} phút (${h} giờ) quay lại chạy 1 lượt`;
+        };
+      }
     }
   }
 
@@ -1401,10 +1412,22 @@
   // ================= TAB 5: RUNNERS / CLOUD PHONE =================
   function renderRunners() {
     const listEl = $('runners-list');
+    const suggestedUrl = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+      ? ((state.lanUrls && state.lanUrls[0]) || location.origin)
+      : location.origin;
+    const urlBanner = `<div class="card-soft" style="grid-column:1/-1;">
+      <div class="toolbar-row">
+        <div>
+          <strong class="gold">URL máy chủ để dán vào App TLQLG (Cloud Phone / Điện thoại):</strong>
+          <div class="mt-6"><code>${esc(suggestedUrl)}</code> <span class="muted sm-text">(Không cần nhập mật khẩu game — chỉ cần dán URL này + Runner Token bên dưới vào tab Cài đặt của App TLQLG)</span></div>
+        </div>
+        <button type="button" class="btn btn-primary sm" id="btn-copy-server-url">Copy URL</button>
+      </div>
+    </div>`;
     if (state.runners.length === 0) {
-      listEl.innerHTML = `<div class="card-soft muted">Chưa có thiết bị Runner nào. Bấm <strong>+ Tạo thiết bị</strong> để lấy Runner Token ghép vào Cloud Phone (LDCloud / UgPhone / Redfinger).</div>`;
+      listEl.innerHTML = urlBanner + `<div class="card-soft muted">Chưa có thiết bị Runner nào. Bấm <strong>+ Tạo thiết bị</strong> để lấy Runner Token ghép vào Cloud Phone (LDCloud / UgPhone / Redfinger).</div>`;
     } else {
-      listEl.innerHTML = state.runners.map(r => `
+      listEl.innerHTML = urlBanner + state.runners.map(r => `
         <div class="card-soft">
           <div class="toolbar-row" style="margin-bottom:6px;">
             <div>
@@ -1443,6 +1466,13 @@
           await refreshAll();
         };
       });
+    }
+    const copyUrlBtn = $('btn-copy-server-url');
+    if (copyUrlBtn) {
+      copyUrlBtn.onclick = () => {
+        navigator.clipboard?.writeText(suggestedUrl);
+        toast(`Đã copy URL: ${suggestedUrl}`);
+      };
     }
 
     const cBody = $('commands-tbody');

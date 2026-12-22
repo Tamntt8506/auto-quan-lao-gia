@@ -1,0 +1,74 @@
+# Triển khai TLQLG Cloud + Cụm 3 máy Android ảo chạy song song 24/7 trên 1 VPS Linux (ReDroid)
+# Yêu cầu VPS: Ubuntu/Debian Linux (x86_64 hoặc arm64) hỗ trợ kernel module binder_linux & ashmem/memfd,
+# khuyến nghị >= 4 vCPU, >= 8GB RAM cho 3 máy Android song song (+2GB RAM mỗi máy thêm).
+#
+# Cách chạy nhanh trên VPS:
+#   chmod +x deploy_redroid_vps.sh && sudo ./deploy_redroid_vps.sh
+# Sau đó mở Web Dashboard tại http://IP_VPS:8787 để đăng ký tài khoản miễn phí cho bạn bè,
+# tạo 3 Runner Token và ghép vào 3 máy Android (cổng ADB 5555, 5556, 5557).
+
+services:
+  tlqlg-cloud:
+    build: .
+    container_name: tlqlg-cloud
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - TLQLG_HOST=0.0.0.0
+      - TLQLG_PORT=8787
+      - TLQLG_DATA=/app/data/tlqlg_cloud.json
+      - TLQLG_WEB=/app/web
+    volumes:
+      - ./data:/app/data
+
+  android-runner-1:
+    image: redroid/redroid:12.0.0-latest
+    container_name: tlqlg-android-1
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:5555:5555"
+    volumes:
+      - ./redroid-data/runner1:/data
+    command:
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1600
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=15
+      - androidboot.redroid_gpu_mode=guest
+      - ro.product.model=TLQLG-Cloud-1
+
+  android-runner-2:
+    image: redroid/redroid:12.0.0-latest
+    container_name: tlqlg-android-2
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:5556:5555"
+    volumes:
+      - ./redroid-data/runner2:/data
+    command:
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1600
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=15
+      - androidboot.redroid_gpu_mode=guest
+      - ro.product.model=TLQLG-Cloud-2
+
+  android-runner-3:
+    image: redroid/redroid:12.0.0-latest
+    container_name: tlqlg-android-3
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:5557:5555"
+    volumes:
+      - ./redroid-data/runner3:/data
+    command:
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1600
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=15
+      - androidboot.redroid_gpu_mode=guest
+      - ro.product.model=TLQLG-Cloud-3

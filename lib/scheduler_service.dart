@@ -118,18 +118,37 @@ class CloudSchedulerService {
       }
 
       if (duePayload.isNotEmpty) {
-        final targetRunner = onlineRunners.first;
-        storage.enqueueCommand(
-          userId: user.id,
-          runnerId: targetRunner.id,
-          action: 'run_accounts',
-          payload: {
-            'trigger': 'scheduler',
-            'logicalDayVn': logicalDay,
-            'accounts': duePayload,
-          },
-        );
-        dirty = true;
+        // Multi-Runner Parallel Load Balancing:
+        // Distribute due accounts evenly across ALL online Runners so large account
+        // batches run in parallel instead of queuing sequentially on a single device.
+        final buckets = <String, List<Map<String, dynamic>>>{
+          for (final r in onlineRunners) r.id: <Map<String, dynamic>>[],
+        };
+        for (var i = 0; i < duePayload.length; i++) {
+          final item = duePayload[i];
+          final accId = item['accountId'] as String?;
+          final assigned = accId != null
+              ? storage.accountsById[accId]?.assignedRunnerId
+              : null;
+          final targetId = (assigned != null && buckets.containsKey(assigned))
+              ? assigned
+              : onlineRunners[i % onlineRunners.length].id;
+          buckets[targetId]!.add(item);
+        }
+        for (final entry in buckets.entries) {
+          if (entry.value.isEmpty) continue;
+          storage.enqueueCommand(
+            userId: user.id,
+            runnerId: entry.key,
+            action: 'run_accounts',
+            payload: {
+              'trigger': 'scheduler_parallel',
+              'logicalDayVn': logicalDay,
+              'accounts': entry.value,
+            },
+          );
+          dirty = true;
+        }
       }
     }
 

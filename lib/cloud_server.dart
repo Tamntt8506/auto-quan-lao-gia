@@ -667,9 +667,24 @@ class TlqlgCloudServer {
           .take(30)
           .map((c) => c.toJson())
           .toList();
+      final lanUrls = <String>[];
+      try {
+        final ifaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+        );
+        for (final iface in ifaces) {
+          for (final addr in iface.addresses) {
+            if (!addr.address.startsWith('169.254.')) {
+              lanUrls.add('http://${addr.address}:$port');
+            }
+          }
+        }
+      } catch (_) {}
       return _json(req.response, 200, {
         'runners': list.map((r) => r.toJson(includeToken: true)).toList(),
         'commands': recentCmds,
+        'lanUrls': lanUrls,
       });
     }
 
@@ -1135,23 +1150,38 @@ class TlqlgCloudServer {
     if (targets.isEmpty) {
       return _json(res, 400, {'error': 'Không có tài khoản nào đang bật để chạy.'});
     }
-    final runner = storage.pickRunnerForUser(user.id, preferredRunnerId: runnerId);
-    if (runner == null) {
+    final allRunners = storage.runnersForUser(user.id);
+    if (allRunners.isEmpty) {
       return _json(res, 400, {
         'error': 'Chưa có thiết bị Runner / Cloud Phone nào. Hãy tạo token và kết nối thiết bị trong tab Thiết bị Runner.',
       });
     }
+    final preferred = (runnerId != null && runnerId.isNotEmpty)
+        ? allRunners.where((r) => r.id == runnerId).toList()
+        : const <RunnerDevice>[];
+    final onlineRunners = allRunners.where((r) => r.isOnline()).toList();
+    final targetRunners = preferred.isNotEmpty
+        ? preferred
+        : (onlineRunners.isNotEmpty ? onlineRunners : [allRunners.first]);
+
     final groups = storage.groupMapForUser(user.id);
     final now = DateTime.now().millisecondsSinceEpoch;
-    final payloadAccounts = <Map<String, dynamic>>[];
+    final buckets = <String, List<Map<String, dynamic>>>{
+      for (final r in targetRunners) r.id: <Map<String, dynamic>>[],
+    };
 
-    for (final acc in targets) {
+    for (var i = 0; i < targets.length; i++) {
+      final acc = targets[i];
       final resolved = ConfigResolver.resolve(
         account: acc,
         groupsById: groups,
         globalDefault: user.defaultConfig,
       );
-      payloadAccounts.add({
+      final targetRunnerId =
+          (acc.assignedRunnerId != null && buckets.containsKey(acc.assignedRunnerId))
+              ? acc.assignedRunnerId!
+              : targetRunners[i % targetRunners.length].id;
+      buckets[targetRunnerId]!.add({
         'accountId': acc.id,
         'username': acc.username,
         'server': acc.server,
@@ -1166,22 +1196,33 @@ class TlqlgCloudServer {
       );
     }
 
-    final cmd = storage.enqueueCommand(
-      userId: user.id,
-      runnerId: runner.id,
-      action: 'run_accounts',
-      payload: {
-        'trigger': trigger,
-        'accounts': payloadAccounts,
-      },
-    );
+    final commandIds = <String>[];
+    for (final entry in buckets.entries) {
+      if (entry.value.isEmpty) continue;
+      final cmd = storage.enqueueCommand(
+        userId: user.id,
+        runnerId: entry.key,
+        action: 'run_accounts',
+        payload: {
+          'trigger': trigger,
+          'accounts': entry.value,
+        },
+      );
+      commandIds.add(cmd.id);
+    }
     await storage.save();
+    final runnerNames = targetRunners
+        .where((r) => (buckets[r.id]?.isNotEmpty ?? false))
+        .map((r) => r.name)
+        .join(', ');
     return _json(res, 200, {
       'ok': true,
-      'queuedAccounts': payloadAccounts.length,
-      'runnerName': runner.name,
-      'runnerOnline': runner.isOnline(),
-      'commandId': cmd.id,
+      'queuedAccounts': targets.length,
+      'runnersUsed': commandIds.length,
+      'runnerName': runnerNames,
+      'runnerOnline': onlineRunners.isNotEmpty,
+      'commandId': commandIds.isNotEmpty ? commandIds.first : '',
+      'commandIds': commandIds,
     });
   }
 

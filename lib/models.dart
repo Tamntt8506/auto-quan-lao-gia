@@ -461,7 +461,7 @@ class TaskConfig {
 
   double get intervalHours => runsPerDay <= 0 ? 24.0 : 24.0 / runsPerDay;
 
-  /// Maps cloud task toggles to the exact 23 task names supported by the Flutter TLQLG executor.
+  /// Maps cloud task toggles to the exact 27 task names supported by the Flutter TLQLG executor.
   List<String> toFlutterTaskList() {
     final out = <String>[];
     if (phuTrach || hoaAn || hongNhan || nuoiCon) out.add('Phủ trạch');
@@ -476,7 +476,15 @@ class TaskConfig {
     if (bangXepHang) out.add('Bảng xếp hạng');
     if (nhaLao) out.add('Nhà lao');
     if (nganHieu) out.add('Ngân hiệu');
+    if (ghepThuKhieuChienFree || ghepThuMoiChienFree) {
+      out.add('Ghép thư miễn phí');
+    }
     if (homThu) out.add('Hòm thư');
+    if (phucLoi || chienLenh) out.add('Phúc lợi');
+    if (nvNgay || thanhTuu) out.add('NV Ngày & Thành tựu');
+    if (thuongHanGio || thuongHdServer || hdLienServer) {
+      out.add('Thưởng sự kiện');
+    }
     if (trungThuQuanPhu) out.add('Trưng thu quan phủ');
     if (tuNgoiPhu) out.add('Tự ngồi phủ');
     if (tuNgoiVien) out.add('Tự ngồi quan/thư/thương');

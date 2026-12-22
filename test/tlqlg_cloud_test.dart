@@ -460,6 +460,38 @@ Future<void> main() async {
       final cmds2 = (poll2.json['commands'] as List).cast<Map<String, dynamic>>();
       expectTrue(cmds2.any((c) => c['action'] == 'stop'), 'pause translates to stop command');
     });
+
+    await runTest('Chia tải song song đa Runner (Multi-Runner Parallel Load Balancing)', () async {
+      // Create a 2nd online runner for User A and dispatch all 3 accounts in parallel
+      final createR2 = await _req(client, 'POST', u('/api/runners'), bearer: userAToken, body: {
+        'name': 'LDCloud S552 #2',
+        'platform': 'CloudPhone',
+      });
+      expect(createR2.status, 201, 'create runner #2');
+      final token2 = (createR2.json['runner'] as Map)['token'] as String;
+      await _req(client, 'POST', u('/api/runner/heartbeat'), runnerToken: token2, body: {
+        'status': 'Sẵn sàng',
+        'accessibilityEnabled': true,
+      });
+
+      final bulkRun = await _req(client, 'POST', u('/api/accounts/bulk-action'), bearer: userAToken, body: {
+        'action': 'run',
+        'accountIds': [acc1Id, acc2Id, acc3Id],
+      });
+      expect(bulkRun.status, 200, 'parallel bulk run');
+      expect(bulkRun.json['runnersUsed'], 2, 'split across 2 online runners in parallel');
+
+      final p1 = await _req(client, 'POST', u('/api/runner/poll'), runnerToken: runnerToken);
+      final p2 = await _req(client, 'POST', u('/api/runner/poll'), runnerToken: token2);
+      final c1 = (p1.json['commands'] as List).cast<Map<String, dynamic>>();
+      final c2 = (p2.json['commands'] as List).cast<Map<String, dynamic>>();
+      expect(c1.length, 1, 'runner 1 gets parallel batch');
+      expect(c2.length, 1, 'runner 2 gets parallel batch');
+      final n1 = ((c1.first['payload'] as Map)['accounts'] as List).length;
+      final n2 = ((c2.first['payload'] as Map)['accounts'] as List).length;
+      expect(n1 + n2, 3, 'all 3 accounts distributed across 2 runners (2 + 1)');
+      expectTrue(n1 >= 1 && n2 >= 1, 'both runners actively share load');
+    });
   } finally {
     client.close(force: true);
     await server.stop();
