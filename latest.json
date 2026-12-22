@@ -1,7 +1,10 @@
 {
-    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.81-arm64.apk",
-    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.81-armv7.apk",
-    "versionCode":  5038,
-    "versionName":  "1.0.81",
-    "notes":  "- Tự kiểm tra \u0026 tải cập nhật APK ngay trong app\n- Sửa lỗi bấm nhầm Tiểu Sư Gia thay vì Sư Gia \u0026 thoát popup Xác nhận hết hạn\n- Sửa lỗi Hòm thư, Phúc lợi, Quan Phủ, đăng nhập email dài \u0026 tăng tốc FHD+"
+    "version":  "1.0.82",
+    "buildNumber":  7039,
+    "releasedAt":  "2026-12-22T20:36:55Z",
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.82-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.82-armv7.apk",
+    "arm64Size":  37114286,
+    "armv7Size":  30914764,
+    "notes":  "Sửa triệt để Kinh Thành (vuốt êm không nhảy qua Lưu Đày/Thông Thương/Nha Môn/Liên Minh/Nhà Lao/Ngân Hiệu/Xếp Hạng), sửa Thư Viện không bấm khi đang ở Kinh Thành, sửa Binh Khố OCR \u0027Chế tạo 1 ân\u0027 + 3/1 miễn phí, chặn bấm nhầm Phúc Lợi Quảng Cáo \u0026 Xuất Phủ, sửa Chính Tíh +16 và dropdown Quan Phủ."
 }
