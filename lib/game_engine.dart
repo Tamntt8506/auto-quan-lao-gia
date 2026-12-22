@@ -566,7 +566,8 @@ class GameEngine {
   // The recovery link identifies a candidate form. The next step checks
   // the dropdown arrow or the foreground submit button before tapping.
   bool _isAccountForm(List<GameText> screen) =>
-      _hasLabels(screen, ['Quên mật khẩu']);
+      _hasLabels(screen, ['Quên mật khẩu']) ||
+      screen.any((item) => containsText(item.text, 'quên mật khẩu'));
 
   bool _isAccountRowTime(GameText item) =>
       foldVietnamese(item.text).startsWith('thoi gian dang nhap');
@@ -636,12 +637,25 @@ class GameEngine {
     final caseRows = items.where((item) => normalize(item.text) == normTarget).toList();
     if (caseRows.isNotEmpty) return caseRows;
     final canonTarget = _canonicalAccount(target);
-    final canonRows = items
-        .where((item) => _canonicalAccount(item.text) == canonTarget)
-        .toList();
+    String stripBoxIconPrefix(String raw) =>
+        raw.trim().replaceFirst(RegExp(r'^[0-9&@oOsS•·|]+\s+'), '');
+    final canonRows = items.where((item) {
+      if (_canonicalAccount(item.text) == canonTarget) return true;
+      if (!allowBoxClip) return false;
+      final stripped = _canonicalAccount(stripBoxIconPrefix(item.text));
+      if (stripped == canonTarget) return true;
+      // Handle person icon glued directly onto username without space (e.g. "Snhilaz206", "8anhthi").
+      final rawCanon = _canonicalAccount(item.text);
+      if (rawCanon.length == canonTarget.length + 1 &&
+          rawCanon.endsWith(canonTarget) &&
+          RegExp(r'^[28so]').hasMatch(rawCanon)) {
+        return true;
+      }
+      return false;
+    }).toList();
     if (canonRows.isNotEmpty) return canonRows;
     return items.where((item) {
-      final raw = normalize(item.text);
+      final raw = normalize(allowBoxClip ? stripBoxIconPrefix(item.text) : item.text);
       final hasEllipsis = raw.endsWith('...') || raw.endsWith('…');
       if (!hasEllipsis && !allowBoxClip) return false;
       final prefix = raw.replaceFirst(RegExp(r'(?:\.\.\.|…)+$'), '').trim();
@@ -688,36 +702,48 @@ class GameEngine {
       );
     }
 
-    if (!_isSavedAccountList(form)) {
-      if (form.isNotEmpty) {
-        loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
-            'Không bấm được mũi tên danh sách tài khoản đã lưu.';
-      }
-      if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
-    }
-    loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';
-    if (!await selectSavedAccount(profile)) {
-      return _uncertainOutcome;
-    }
-
     Iterable<GameText> matchingUsernames(List<GameText> items) =>
         _matchUsernameItems(
           items.where(
             (item) =>
                 !matchesText(item.text, 'đăng nhập tài khoản game') &&
                 !matchesText(item.text, 'đăng nhập') &&
-                !matchesText(item.text, 'quên mật khẩu') &&
+                !containsText(item.text, 'quên mật khẩu') &&
                 !matchesText(item.text, 'đăng ký'),
           ),
           profile.username,
           allowBoxClip: true,
         );
-    loginIssue = 'Chưa đọc được đúng tên tài khoản trong ô đăng nhập sau khi chọn.';
-    final selected = await _waitForScreen((items) =>
-        matchingUsernames(items).length == 1 &&
-        !items.any(_isAccountRowTime) &&
-        (_isAccountForm(items) || tapVerifiedVisualSubmit != null));
-    if (selected.isEmpty) return _uncertainOutcome;
+
+    // Fast-path: if the target profile is ALREADY selected in the login form input box,
+    // skip opening & scrolling the saved-account dropdown!
+    final alreadyFilled = _isAccountForm(form) &&
+        !form.any(_isAccountRowTime) &&
+        matchingUsernames(form).length == 1;
+
+    List<GameText> selected;
+    if (alreadyFilled) {
+      selected = form;
+    } else {
+      if (!_isSavedAccountList(form)) {
+        if (form.isNotEmpty) {
+          loginIssue = 'Đã nhận ra biểu mẫu đăng nhập. '
+              'Không bấm được mũi tên danh sách tài khoản đã lưu.';
+        }
+        if (!await tapSavedAccountsArrow(form)) return _uncertainOutcome;
+      }
+      loginIssue = 'Không tìm thấy tài khoản trong danh sách đã lưu của game.';
+      if (!await selectSavedAccount(profile)) {
+        return _uncertainOutcome;
+      }
+
+      loginIssue = 'Chưa đọc được đúng tên tài khoản trong ô đăng nhập sau khi chọn.';
+      selected = await _waitForScreen((items) =>
+          matchingUsernames(items).length == 1 &&
+          !items.any(_isAccountRowTime) &&
+          (_isAccountForm(items) || tapVerifiedVisualSubmit != null));
+      if (selected.isEmpty) return _uncertainOutcome;
+    }
 
     loginIssue = 'Đã đọc đúng tên tài khoản nhưng chưa xác nhận được nút Đăng nhập.';
     if (!await tapAccountFormSubmit(selected) &&
@@ -1144,16 +1170,23 @@ class GameEngine {
   Future<bool> tapAccountFormSubmit(List<GameText> screen) async {
     if (!_isAccountForm(screen)) return false;
     final recovery = screen.where(
-      (item) => matchesText(item.text, 'quên mật khẩu'),
+      (item) =>
+          matchesText(item.text, 'quên mật khẩu') ||
+          containsText(item.text, 'quên mật khẩu'),
     ).singleOrNull;
     if (recovery == null) return false;
-    final buttons = screen.where((item) =>
-        matchesText(item.text, 'đăng nhập') &&
-        item.x < recovery.x && item.y > recovery.y).toList()
+    final isMergedRow = containsText(recovery.text, 'đăng ký');
+    final buttons = screen.where((item) {
+      if (!matchesText(item.text, 'đăng nhập')) return false;
+      if (item.y <= recovery.y) return false;
+      return isMergedRow
+          ? (item.x >= recovery.left && item.x <= recovery.right)
+          : item.x < recovery.x;
+    }).toList()
       ..sort((a, b) => a.y.compareTo(b.y));
     if (buttons.isEmpty) return false;
     final button = buttons.first;
-    if (button.y - recovery.y > 6 * recovery.height ||
+    if (button.y - recovery.y > 7.5 * recovery.height ||
         (buttons.length > 1 && buttons[1].y - button.y <= button.height)) {
       return false;
     }
@@ -4932,13 +4965,13 @@ class GameEngine {
         swipe.bottom,
         endX: swipe.x,
         endY: swipe.top,
-        durationMs: 420,
+        durationMs: 320,
         holdAtEnd: true,
       )) {
         loginIssue = 'Không cuộn được danh sách tài khoản trong game.';
         return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 220));
+      await Future<void>.delayed(const Duration(milliseconds: 160));
     }
     return false;
   }

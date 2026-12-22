@@ -3635,4 +3635,65 @@ void main() {
     expect(taps.single.x, closeTo(340, 5));
     expect(taps.single.y, closeTo(725, 5));
   });
+
+  test('v1.0.79: loginSavedProfile matches person-icon prefix "& anhthi" and merged "Đăng ký Quên mật khẩu"', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var arrowTapped = false;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 220}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          // Real Samsung A50 1080x2340 OCR: "& anhthi" already in input box + merged "Đăng ký Quên mật khẩu"!
+          0 => [
+            label('Đăng nhập tài khoản game', 539, 824, w: 460),
+            label('& anhthi', 382, 1050, w: 180),
+            label('Đăng ký Quên mật khẩu', 538, 1330, w: 480),
+            label('Đăng nhập', 539, 1516, w: 220),
+          ],
+          1 => [
+            label('VNM-S565 Đổi Server', 540, 1560, w: 360),
+            label('Vào Game', 540, 1710, w: 260),
+          ],
+          _ => [
+            label('Xuất Phủ', 990, 160, w: 140),
+            label('Phủ Trạch', 270, 2240, w: 180),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        taps.add((x: (args['x'] as num).toDouble(), y: (args['y'] as num).toDouble()));
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final outcome = await GameEngine().loginSavedProfile(
+      const AccountProfile(username: 'anhthi', server: 565),
+      tapAvatar: () async => true,
+      tapGameLoginButton: (_) async => true,
+      tapSavedAccountsArrow: (_) async {
+        arrowTapped = true;
+        return true;
+      },
+      tapGameBack: () async => true,
+    );
+    expect(outcome, TaskOutcome.completed);
+    // Already-selected fast path should skip opening the saved-account dropdown completely!
+    expect(arrowTapped, isFalse);
+    // First tap must hit Đăng nhập (539, 1516)!
+    expect(taps.first.x, closeTo(539, 5));
+    expect(taps.first.y, closeTo(1516, 5));
+  });
 }
