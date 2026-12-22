@@ -21,8 +21,29 @@ Future<void> main(List<String> args) async {
   final server = TlqlgCloudServer(storage: storage, webRoot: webRoot);
   await server.start(host: host, port: port);
 
+  final lanIps = <String>[];
+  try {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+    for (final iface in interfaces) {
+      for (final addr in iface.addresses) {
+        if (!addr.address.startsWith('169.254.')) {
+          lanIps.add('http://${addr.address}:${server.port}');
+        }
+      }
+    }
+  } catch (_) {}
+
   stdout.writeln('=======================================================');
   stdout.writeln(' TLQLG Cloud Server đang chạy tại: http://localhost:${server.port}');
+  if (lanIps.isNotEmpty) {
+    stdout.writeln(' Địa chỉ mạng LAN cho điện thoại / Cloud Phone:');
+    for (final url in lanIps) {
+      stdout.writeln('   -> $url');
+    }
+  }
   stdout.writeln(' Tài khoản Quản trị mặc định: admin@tlqlg.local / admin123456');
   stdout.writeln(' Dữ liệu lưu tại: $dataPath');
   stdout.writeln('=======================================================');

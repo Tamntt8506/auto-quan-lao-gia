@@ -1068,7 +1068,7 @@
       return;
     }
     tbody.innerHTML = rows.map(l => {
-      const ok = (l.steps || []).filter(s => s.outcome === 'completed').length;
+      const ok = (l.steps || []).filter(s => s.outcome === 'completed' || s.outcome === 'done').length;
       const err = (l.steps || []).filter(s => s.outcome === 'error' || s.outcome === 'uncertain' || s.outcome === 'duplicateLogin').length;
       return `
         <tr>
@@ -1090,8 +1090,8 @@
         $('log-detail-steps').innerHTML = (log.steps || []).length === 0
           ? '<p class="muted">Không có chi tiết từng bước.</p>'
           : log.steps.map(s => {
-              const icon = s.outcome === 'completed' ? '<span class="green">✓ Thành công</span>'
-                : s.outcome === 'noFreeAttempts' ? '<span class="muted">• Hết lượt / Bỏ qua</span>'
+              const icon = (s.outcome === 'completed' || s.outcome === 'done') ? '<span class="green">✓ Thành công</span>'
+                : (s.outcome === 'noFreeAttempts' || s.outcome === 'skipped') ? '<span class="muted">• Hết lượt / Bỏ qua</span>'
                 : '<span class="red">✕ Chưa thành công</span>';
               return `<div class="log-step">
                 <div><strong>${esc(s.task)}</strong>${s.confirmedAttempts > 0 ? ` (${s.confirmedAttempts} lượt)` : ''}${s.note ? `<div class="muted sm-text">${esc(s.note)}</div>` : ''}</div>
