@@ -29,6 +29,7 @@ class GameEngine {
       'Đã nhận diện Phủ trạch nhưng chưa mở được avatar nhân vật.';
 
   bool cancelled = false;
+  bool stayInCity = false;
   String? loginIssue;
   int avatarTapAttempt = 0;
   DateTime? _lastNetworkRetryAt;
@@ -39,6 +40,7 @@ class GameEngine {
 
   void reset() {
     cancelled = false;
+    stayInCity = false;
     loginIssue = null;
     avatarTapAttempt = 0;
     _lastNetworkRetryAt = null;
@@ -4445,23 +4447,28 @@ class GameEngine {
           ? backHeader.y + (bottomTab.y - backHeader.y) * 0.30
           : screenH * 0.34;
 
-      String cityViewportSig(List<GameText> items) {
-        final tokens = items
-            .where((i) => i.y > screenH * 0.12 && i.y < screenH * 0.85)
-            .map((i) => '${foldVietnamese(i.text)}@${(i.x / 40).round()}')
-            .toList()
-          ..sort();
-        return tokens.join('|');
+      Set<String> cityViewportSet(List<GameText> items) => items
+          .where((i) => i.y > screenH * 0.14 && i.y < screenH * 0.78)
+          .map((i) => '${foldVietnamese(i.text)}@${(i.x / 75).round()}')
+          .where((t) => t.length > 3)
+          .toSet();
+
+      bool viewportStuck(Set<String> prev, Set<String> next) {
+        if (prev.isEmpty || next.isEmpty) return false;
+        final common = prev.intersection(next).length;
+        final denom = prev.length > next.length ? prev.length : next.length;
+        return denom > 0 && (common / denom) >= 0.80;
       }
 
-      // Pan in bounded steps with immediate map-edge detection so we NEVER spam-swipe.
+      // Pan in wide, crisp steps (64% screen width) with set-overlap edge detection
+      // so the entire Kinh Thành map is covered in 1-2 swipes and stops immediately at edges.
       Future<({GameText item, double tapX, double tapY})?> panSearch(
         int steps,
         bool panRight,
       ) async {
-        final startX = screenW * (panRight ? 0.72 : 0.28);
-        final endX = screenW * (panRight ? 0.28 : 0.72);
-        var prevSig = cityViewportSig(city);
+        final startX = screenW * (panRight ? 0.82 : 0.18);
+        final endX = screenW * (panRight ? 0.18 : 0.82);
+        var prevSet = cityViewportSet(city);
         for (var i = 0; i < steps && !cancelled; i++) {
           if (!_hasLabels(city, ['Về Phủ', 'Kinh Thành'])) return null;
           if (!await gameGesture(
@@ -4469,21 +4476,21 @@ class GameEngine {
             skyY,
             endX: endX,
             endY: skyY,
-            durationMs: 420,
+            durationMs: 320,
             holdAtEnd: true,
           )) {
             return null;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 520));
+          await Future<void>.delayed(const Duration(milliseconds: 220));
           city = await safeScan();
           final found = findBuilding(city);
           if (found != null) return found;
-          final nextSig = cityViewportSig(city);
-          if (nextSig.isNotEmpty && nextSig == prevSig) {
+          final nextSet = cityViewportSet(city);
+          if (viewportStuck(prevSet, nextSet)) {
             // Reached the edge of Kinh Thành map — stop swiping this direction immediately.
             break;
           }
-          prevSig = nextSig;
+          prevSet = nextSet;
         }
         return null;
       }
@@ -4503,8 +4510,8 @@ class GameEngine {
       final foldedTask = foldVietnamese(task);
       final preferRightFirst = rightSideKeywords.any(foldedTask.contains);
 
-      hit = await panSearch(3, preferRightFirst) ??
-          await panSearch(5, !preferRightFirst);
+      hit = await panSearch(2, preferRightFirst) ??
+          await panSearch(4, !preferRightFirst);
     }
     if (hit == null) return false;
     final candidates = <({double x, double y})>[
@@ -4527,6 +4534,10 @@ class GameEngine {
   Future<bool> _returnFromCityTask(Future<bool> Function() tapGameBack) async {
     if (!await tapGameBack()) return false;
     final city = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
+    if (city.isEmpty) return false;
+    // When consecutive Kinh Thành tasks are queued, stay right inside Kinh Thành
+    // instead of exiting to Phủ Trạch & re-entering (saves 2 transitions + camera reset per task).
+    if (stayInCity) return true;
     return await tapRecognizedText(city, 'Về Phủ') &&
         (await _waitForScreen(_isEstateHome)).isNotEmpty;
   }

@@ -67,7 +67,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   String? _customOverlayStatus;
   bool _autoBusy = false;
+  bool _skipAccountSwitch = false;
   String? _autoMessage;
+
+  static const _cityTaskOrder = <String>[
+    'Hoàng cung',
+    'Binh khố',
+    'Lưu đày',
+    'Thư viện',
+    'Nhà lao',
+    'Thăm hỏi',
+    'Nha môn',
+    'Thảo phạt',
+    'Thông thương',
+    'Tàng Kinh Các',
+    'Bảng xếp hạng',
+    'Diễn võ',
+    'Ngân hiệu',
+    'Liên minh',
+    'Mỏ tài nguyên',
+    'Boss Mông Cổ (12h-14h)',
+    'Boss Cát Nhĩ Đan (20h-21h)',
+    'Nhất kỵ đương thiên',
+  ];
+
+  static bool _isCityTask(String task) => _cityTaskOrder.contains(task);
+
+  /// Orders Phủ Trạch tasks first, then groups all Kinh Thành tasks together in
+  /// left-to-right map order so we enter Kinh Thành ONCE without ping-ponging.
+  static List<String> _optimizeTaskOrder(List<String> input) {
+    final estate = <String>[];
+    final city = <String>[];
+    for (final t in input) {
+      if (_isCityTask(t)) {
+        city.add(t);
+      } else {
+        estate.add(t);
+      }
+    }
+    city.sort(
+      (a, b) => _cityTaskOrder.indexOf(a).compareTo(_cityTaskOrder.indexOf(b)),
+    );
+    return [...estate, ...city];
+  }
 
   List<AccountProfile> profiles = [];
   List<String> groups = [];
@@ -874,6 +916,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (gameEngine.cancelled) break;
         final profile = item.profile;
         final preset = item.resolved.preset;
+        final orderedTasks = _optimizeTaskOrder(preset.enabledTasks);
         scheduler.prisonMode = preset.prisonMode;
         scheduler.sitPhuConfig = preset.sitPhuConfig;
         scheduler.sitInstitutesConfig = preset.sitInstitutesConfig;
@@ -881,10 +924,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         scheduler.extendedConfig = preset.extendedConfig;
         await scheduler.run(
           profiles: [profile],
-          tasks: preset.enabledTasks,
+          tasks: orderedTasks,
           requestedLimits: preset.requestedLimits,
         login: (profile) async {
           lastProfile = profile.username;
+          // Fast-path when user explicitly enabled "Chạy thẳng acc đang mở" for single-account run.
+          if (_skipAccountSwitch && runPlan.length == 1) {
+            return TaskOutcome.completed;
+          }
           try {
             final outcome = await gameEngine.loginRecognizedProfile(profile);
             final issue = gameEngine.loginIssue;
@@ -898,6 +945,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
         },
         execute: (profile, task, limit) async {
+          final taskIdx = orderedTasks.indexOf(task);
+          final nextTask = (taskIdx >= 0 && taskIdx + 1 < orderedTasks.length)
+              ? orderedTasks[taskIdx + 1]
+              : null;
+          gameEngine.stayInCity =
+              _isCityTask(task) && nextTask != null && _isCityTask(nextTask);
           try {
             return await switch (task) {
               'Phủ trạch' => gameEngine.runEstate(
@@ -1122,6 +1175,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     } finally {
+      gameEngine.stayInCity = false;
       scheduler.prisonMode = savedPrisonMode;
       scheduler.sitPhuConfig = savedSitPhu;
       scheduler.sitInstitutesConfig = savedSitInst;
@@ -2848,7 +2902,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Chạy thẳng acc đang mở (bỏ qua đổi acc)',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                  ),
+                  subtitle: const Text(
+                    'Bật khi chỉ chạy 1 acc đang mở sẵn trong game để chạy ngay sau 1 giây',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                  ),
+                  value: _skipAccountSwitch,
+                  onChanged: (v) => setState(() => _skipAccountSwitch = v),
+                ),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
