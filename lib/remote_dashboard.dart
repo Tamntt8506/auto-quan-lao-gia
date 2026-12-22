@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'account_profile.dart';
+import 'app_updater.dart';
 import 'auto_scheduler.dart';
 import 'calculators_page.dart';
 import 'cloud_transport.dart';
@@ -86,6 +87,9 @@ class _AutoModeShellState extends State<AutoModeShell> {
   bool _cloudAutoConnect = false;
   bool _cloudTesting = false;
   String? _cloudStatusMessage;
+  LocalAppInfo? _localAppInfo;
+  AppUpdateRelease? _availableUpdate;
+  bool _checkingUpdate = false;
 
   RemoteTransport? get _effectiveTransport =>
       widget.transport ?? _cloudTransport;
@@ -137,6 +141,132 @@ class _AutoModeShellState extends State<AutoModeShell> {
       scheduler = savedScheduler;
       loaded = true;
     });
+    _checkUpdateSilently();
+  }
+
+  Future<void> _checkUpdateSilently() async {
+    final res = await AppUpdater.checkForUpdate();
+    if (!mounted || res == null) return;
+    setState(() {
+      _localAppInfo = res.local;
+      _availableUpdate = res.hasUpdate ? res.remote : null;
+    });
+  }
+
+  Future<void> _showUpdateDialog() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final res = await AppUpdater.checkForUpdate();
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      if (res != null) {
+        _localAppInfo = res.local;
+        _availableUpdate = res.hasUpdate ? res.remote : null;
+      }
+    });
+    if (res == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Không kiểm tra được phiên bản mới (kiểm tra kết nối mạng).'),
+        ),
+      );
+      return;
+    }
+    var downloading = false;
+    double progress = 0;
+    String? errorMsg;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !downloading,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text(
+            res.hasUpdate
+                ? 'Có bản mới TLQLG v${res.remote.versionName}'
+                : 'TLQLG đã là bản mới nhất',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Đang cài: v${res.local.versionName} (${res.local.abi})\n'
+                'Mới nhất trên GitHub: v${res.remote.versionName}',
+                style: const TextStyle(fontSize: 13),
+              ),
+              if (res.remote.notes.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  res.remote.notes,
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFFCBD5E1)),
+                ),
+              ],
+              if (res.hasUpdate) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Lưu ý: Sau khi cài đè bản mới, Android sẽ yêu cầu bật lại quyền Trợ năng (TLQLG) 1 lần.',
+                  style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+                ),
+              ],
+              if (downloading) ...[
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: progress > 0 ? progress : null),
+                const SizedBox(height: 6),
+                Text(
+                  'Đang tải APK (${res.local.abi}): ${(progress * 100).round()}%',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+              if (errorMsg != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  errorMsg!,
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFF87171)),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: downloading ? null : () => Navigator.pop(dialogCtx),
+              child: const Text('Đóng'),
+            ),
+            if (res.hasUpdate)
+              FilledButton.icon(
+                onPressed: downloading
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          downloading = true;
+                          progress = 0;
+                          errorMsg = null;
+                        });
+                        final err = await AppUpdater.downloadAndInstall(
+                          res.remote,
+                          res.local,
+                          onProgress: (p) {
+                            if (ctx.mounted) {
+                              setDlgState(() => progress = p);
+                            }
+                          },
+                        );
+                        if (!ctx.mounted) return;
+                        setDlgState(() {
+                          downloading = false;
+                          errorMsg = err;
+                        });
+                        if (err == null && dialogCtx.mounted) {
+                          Navigator.pop(dialogCtx);
+                        }
+                      },
+                icon: const Icon(Icons.system_update, size: 18),
+                label: const Text('Tải & Cài đặt ngay'),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _saveAndTestCloud({bool testNow = true}) async {
@@ -1162,6 +1292,25 @@ class _AutoModeShellState extends State<AutoModeShell> {
                         ),
                       ],
                     ),
+                    actions: [
+                      IconButton(
+                        tooltip: _availableUpdate != null
+                            ? 'Có bản mới v${_availableUpdate!.versionName} — bấm để cập nhật'
+                            : 'Kiểm tra cập nhật${_localAppInfo != null ? ' (v${_localAppInfo!.versionName})' : ''}',
+                        onPressed: _checkingUpdate ? null : _showUpdateDialog,
+                        icon: Badge(
+                          isLabelVisible: _availableUpdate != null,
+                          smallSize: 9,
+                          backgroundColor: const Color(0xFF10B981),
+                          child: Icon(
+                            Icons.system_update_alt,
+                            color: _availableUpdate != null
+                                ? const Color(0xFFDDB66B)
+                                : const Color(0xFF94A3B8),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   body: effectiveMode == 'executor'
                       ? IndexedStack(

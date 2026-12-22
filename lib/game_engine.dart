@@ -1736,12 +1736,20 @@ class GameEngine {
     final screen = await _waitForScreen(_isEstateHome);
     if (screen.isEmpty) return false;
     final candidates = <({double x, double y})>[];
-    final direct = screen
-        .where((item) => matchesText(item.text, 'sư gia'))
-        .toList();
-    if (direct.length == 1) {
-      candidates.add((x: direct.single.x, y: direct.single.y));
-    }
+    final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
+    final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+    final width = exit != null && exit.right > 0
+        ? exit.right * 1.02
+        : (maxR > 480 ? maxR : 720.0);
+    final footerItems = screen.where((item) =>
+        containsText(item.text, 'phu trach') ||
+        containsText(item.text, 'kinh thanh') ||
+        containsText(item.text, 'cua tiem')).toList();
+    final footerY = footerItems.isNotEmpty
+        ? footerItems.map((item) => item.y).reduce((a, b) => a > b ? a : b)
+        : 0.0;
+
+    // 1. Speech bubble above the real Sư Gia NPC is the most reliable cue.
     final bubble = screen
         .where((item) =>
             (containsText(item.text, 'chính vụ') ||
@@ -1752,11 +1760,38 @@ class GameEngine {
     if (bubble != null) {
       candidates.add((x: bubble.x, y: bubble.y + 3 * bubble.height));
     }
-    final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
-    final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
-    final width = exit != null && exit.right > 0
-        ? exit.right * 1.02
-        : (maxR > 480 ? maxR : 720.0);
+
+    // 2. Direct "Sư Gia" nameplate — strictly exclude the left-rail "Tiểu Sư Gia" icon
+    // whose 2nd line OCRs as "Sư Gia" right above Hòm Thư / Đạo Cụ.
+    final homThu = screen.where((i) {
+      final f = foldVietnamese(i.text);
+      return f == 'hom thu' || f == 'homthu' || f.startsWith('hom th');
+    }).firstOrNull;
+    final tieuLabels = screen.where((i) {
+      final f = foldVietnamese(i.text);
+      return f.contains('tieu') || f == 'teu' || f.startsWith('teu ');
+    }).toList();
+    final direct = screen.where((item) {
+      if (!matchesText(item.text, 'sư gia')) return false;
+      final isNearTieu = tieuLabels.any(
+        (t) => (t.x - item.x).abs() <= 95 && item.y >= t.y - 10 && item.y <= t.y + 95,
+      );
+      if (isNearTieu) return false;
+      if (homThu != null &&
+          (homThu.x - item.x).abs() <= 75 &&
+          homThu.y > item.y &&
+          homThu.y - item.y <= width * 0.25) {
+        return false;
+      }
+      if (footerY > 0 && item.x < width * 0.13 && item.y > footerY - width * 0.80) {
+        return false;
+      }
+      return true;
+    }).toList();
+    if (direct.length == 1) {
+      candidates.add((x: direct.single.x, y: direct.single.y));
+    }
+
     final tsg = screen
         .where((item) => matchesText(item.text, 'tiểu sư gia'))
         .firstOrNull;
@@ -1766,15 +1801,8 @@ class GameEngine {
       candidates.add((x: tapX, y: tapY));
     }
     // Verified Sư gia body center on Phủ Trạch (left standing NPC).
-    final footerItems = screen.where((item) =>
-        containsText(item.text, 'phu trach') ||
-        containsText(item.text, 'kinh thanh') ||
-        containsText(item.text, 'cua tiem')).toList();
     if (footerItems.isNotEmpty) {
       final minY = exit != null ? exit.y + exit.height : width * 0.30;
-      final footerY = footerItems
-          .map((item) => item.y)
-          .reduce((a, b) => a > b ? a : b);
       if (footerY > minY) {
         final tapY = (footerY - width * 0.85).clamp(minY, footerY - width * 0.15);
         candidates.add((x: width * 0.14, y: tapY));
@@ -5422,6 +5450,13 @@ class GameEngine {
         final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
         final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
         await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.78);
+      } else if (_hasLabels(screen, ['Xác nhận']) &&
+          !_hasLabels(screen, ['Hủy']) &&
+          !_hasQuanPhuSpendGuard(screen) &&
+          !screen.any((i) =>
+              RegExp(r'\b(?:knb|nguyen bao|vnd|nap)\b').hasMatch(foldVietnamese(i.text)))) {
+        // Safe single-button informational modal (e.g. expired Tiểu Sư Gia card notice).
+        await tapRecognizedText(screen, 'Xác nhận');
       } else if (_hasLabels(screen, ['Thoát'])) {
         final curSig = screen.take(6).map((e) => foldVietnamese(e.text)).join('|');
         if (curSig.isNotEmpty && curSig == lastExitSig) {

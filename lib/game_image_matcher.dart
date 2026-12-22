@@ -66,7 +66,7 @@ class GameImageMatcher {
     final maxY = (screen.height * region.bottom).ceil().clamp(0, screen.height) - h;
     if (maxX < minX || maxY < minY) return null;
 
-    final searchStep = searchRegion == null ? 2 : 1;
+    final searchStep = (searchRegion == null || screen.width >= 900) ? 2 : 1;
     final step = math.max(1, math.min(w, h) ~/ 12);
 
     // Pre-extract template sample offsets & RGB channels to avoid millions of

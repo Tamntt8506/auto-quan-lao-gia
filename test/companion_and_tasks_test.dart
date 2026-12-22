@@ -1,4 +1,5 @@
 import 'package:auto_quan/account_profile.dart';
+import 'package:auto_quan/app_updater.dart';
 import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/game_vision.dart';
@@ -3868,6 +3869,127 @@ void main() {
       closeDialog: () async => false,
     );
     expect(recovered, isTrue);
+    expect(stage, 2);
+  });
+
+  test('v1.0.81: runEstate skips left-rail Tiểu Sư Gia "Sư Gia" line and taps real Sư Gia NPC', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var openedAffairs = false;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 180}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        if (openedAffairs) {
+          return [
+            label('Xử lý chính vụ', 540, 158),
+            label('Chưa có chính vụ cần xử lý', 540, 1229, w: 420),
+          ];
+        }
+        return [
+          label('Xuất Phủ', 990, 200, w: 140),
+          label('Môn Khách', 90, 2280, w: 140),
+          label('Phủ Trạch', 270, 2280, w: 140),
+          label('Kinh Thành', 450, 2280, w: 140),
+          label('Có chính vụ đợi đại', 153, 1162, w: 220),
+          label('Tiếugia', 130, 1530, w: 110),
+          label('Sư Gia', 80, 1559, w: 110),
+          label('Hòm Thư', 80, 1725, w: 110),
+        ];
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final x = (args['x'] as num).toDouble();
+        final y = (args['y'] as num).toDouble();
+        taps.add((x: x, y: y));
+        // Real Sư Gia NPC tap below speech bubble (~1258), NOT Tiểu Sư Gia (80, 1559)!
+        if ((x - 153).abs() < 40 && (y - 1258).abs() < 50) {
+          openedAffairs = true;
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    await engine.runEstate(
+      recordActivity: (activity, _) async {
+        if (activity == 'Chính vụ') engine.cancelled = true;
+      },
+      tapGameBack: () async {
+        openedAffairs = false;
+        return true;
+      },
+    );
+    expect(taps.first.x, closeTo(153, 10));
+    expect(taps.first.y, lessThan(1350)); // Never tapped Tiểu Sư Gia at y=1559!
+  });
+
+  test('v1.0.81: recoverToEstate dismisses expired Tiểu Sư Gia Xác nhận modal and AppUpdater compares semver', () async {
+    expect(AppUpdater.isNewerVersion('1.0.82', '1.0.81'), isTrue);
+    expect(AppUpdater.isNewerVersion('v1.0.82+5039', '1.0.81'), isTrue);
+    expect(AppUpdater.isNewerVersion('1.0.81', '1.0.81'), isFalse);
+    expect(AppUpdater.isNewerVersion('1.0.80', '1.0.81'), isFalse);
+    expect(AppUpdater.isNewerVersion('1.1.0', '1.0.99'), isTrue);
+
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var stage = 0; // 0: expired card Xác nhận modal, 1: Tiểu Sư Gia screen, 2: Estate
+    Map<String, Object> label(String text, int x, int y, {int w = 220}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (stage) {
+          0 => [
+            label('Têu Su Ga', 539, 163),
+            label('Tự động lĩnh thưởng của thẻ Tháng/Quý/Năm đã hết hạn', 536, 1144, w: 680),
+            label('Xác nhận', 540, 1360, w: 180),
+          ],
+          1 => [
+            label('Têu Su Ga', 539, 163),
+            label('Quy Tắc', 168, 174),
+          ],
+          _ => [
+            label('Xuất Phủ', 990, 200, w: 140),
+            label('Phủ Trạch', 270, 2280, w: 180),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final y = (args['y'] as num).toDouble();
+        if (stage == 0 && (y - 1360).abs() < 40) {
+          stage = 1;
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final ok = await GameEngine().recoverToEstate(
+      tapGameBack: () async {
+        if (stage == 1) {
+          stage = 2;
+          return true;
+        }
+        return false;
+      },
+      closeDialog: () async => false,
+    );
+    expect(ok, isTrue);
     expect(stage, 2);
   });
 }
