@@ -1,0 +1,7 @@
+name: tlqlg_cloud
+description: TLQLG Cloud Server — Backend API, 3-tier config scheduler, Runner/Cloud Phone bridge & Dark Mode Web Dashboard for Ta La Quan Lao Gia.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0

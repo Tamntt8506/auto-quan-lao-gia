@@ -1,0 +1,14 @@
+services:
+  tlqlg-cloud:
+    build: .
+    container_name: tlqlg-cloud
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - TLQLG_HOST=0.0.0.0
+      - TLQLG_PORT=8787
+      - TLQLG_DATA=/app/data/tlqlg_cloud.json
+      - TLQLG_WEB=/app/web
+    volumes:
+      - ./data:/app/data

@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TLQLG Cloud — Quản lý & Tự động hóa Ta Là Quan Lão Gia</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Toast container -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <!-- Auth View -->
+  <main id="auth-view" class="auth-shell">
+    <div class="card auth-card">
+      <div class="auth-header">
+        <div class="brand-badge">TL</div>
+        <h1 class="brand-title">TLQLG Cloud</h1>
+        <p class="muted">Tự động hóa Ta Là Quan Lão Gia 24/7 — Chia nhóm acc & Điều khiển Cloud Phone</p>
+      </div>
+
+      <div class="segmented" id="auth-tabs">
+        <button type="button" class="seg-btn active" data-auth-mode="login">Đăng nhập</button>
+        <button type="button" class="seg-btn" data-auth-mode="register">Đăng ký mới</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label class="field-label">Email
+          <input id="login-email" class="input-dark" type="email" required placeholder="admin@tlqlg.local" />
+        </label>
+        <label class="field-label">Mật khẩu
+          <input id="login-password" class="input-dark" type="password" required minlength="6" placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Đăng nhập</button>
+        <p class="auth-hint muted">Quản trị mặc định khi chạy lần đầu: <code>admin@tlqlg.local</code> / <code>admin123456</code></p>
+      </form>
+
+      <form id="register-form" class="auth-form hidden">
+        <label class="field-label">Tên hiển thị
+          <input id="reg-name" class="input-dark" type="text" required placeholder="Ví dụ: Tư Hà Nội" />
+        </label>
+        <label class="field-label">Email
+          <input id="reg-email" class="input-dark" type="email" required placeholder="email@gmail.com" />
+        </label>
+        <label class="field-label">Mật khẩu (tối thiểu 6 ký tự)
+          <input id="reg-password" class="input-dark" type="password" required minlength="6" placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Tạo tài khoản miễn phí</button>
+      </form>
+
+      <div class="auth-footer muted">
+        Kết nối 1 Cloud Phone Android chạy 24/7 — không cần bật PC hay mở game trên điện thoại cá nhân.
+      </div>
+    </div>
+  </main>
+
+  <!-- Main Authenticated Dashboard -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-badge sm">TL</div>
+        <div>
+          <div class="topbar-title-row">
+            <span class="brand-title sm">TLQLG Cloud</span>
+            <span id="hdr-role-badge" class="badge badge-indigo">User</span>
+          </div>
+          <div class="topbar-meta muted">
+            <span>Giờ VN: <strong id="vn-clock" class="tabular">--:--:--</strong></span>
+            <span>·</span>
+            <span id="hdr-cycle-info">Chu kỳ mặc định: 10 lần/ngày (2.4h/lần)</span>
+            <span id="hdr-boss-pill" class="badge badge-amber hidden"></span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button type="button" id="hdr-runner-pill" class="chip-btn" data-nav="runners">
+          <span id="hdr-runner-dot" class="dot dot-red"></span>
+          <span id="hdr-runner-text">0/0 Runner</span>
+        </button>
+        <button type="button" id="hdr-profile-btn" class="btn btn-ghost">Tài khoản</button>
+      </div>
+    </header>
+
+    <nav class="nav-tabs" id="main-nav">
+      <button type="button" class="nav-tab active" data-tab="accounts">Tài khoản game</button>
+      <button type="button" class="nav-tab" data-tab="kinhthanh">🔍 Dò Kinh Thành</button>
+      <button type="button" class="nav-tab" data-tab="logs">Hoạt động & Log</button>
+      <button type="button" class="nav-tab" data-tab="calculators">🧮 Tra cứu & Tính toán</button>
+      <button type="button" class="nav-tab" data-tab="runners">📱 Thiết bị Runner</button>
+      <button type="button" class="nav-tab" data-tab="guide">📖 Hướng dẫn</button>
+      <button type="button" class="nav-tab nav-tab-admin" data-tab="admin">★ Quản trị</button>
+    </nav>
+
+    <!-- Global KPI Strip -->
+    <section class="kpi-strip">
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng tài khoản</div>
+        <div id="kpi-total" class="kpi-value gold tabular">0/100</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đang bật</div>
+        <div id="kpi-enabled" class="kpi-value green tabular">0/100</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đang chạy</div>
+        <div id="kpi-running" class="kpi-value indigo tabular">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Lỗi</div>
+        <div id="kpi-errors" class="kpi-value red tabular">0</div>
+      </div>
+    </section>
+
+    <main class="content-wrap">
+      <!-- TAB 1: TÀI KHOẢN GAME (CHIA NHÓM ACC RA CHĂM) -->
+      <section id="tab-accounts" class="tab-panel">
+        <div class="card">
+          <div class="group-tabs-bar" id="group-tabs-bar"></div>
+          <div id="group-action-bar" class="group-action-bar hidden"></div>
+
+          <div class="toolbar-row">
+            <div class="toolbar-filters">
+              <input id="acc-search" class="input-dark sm" placeholder="Tìm tên, tài khoản, server..." />
+              <select id="acc-sort" class="input-dark sm">
+                <option value="pinned">Ưu tiên ghim ★ & mới nhất</option>
+                <option value="server">Theo Server tăng dần</option>
+                <option value="status">Theo trạng thái</option>
+                <option value="name">Theo tên A–Z</option>
+              </select>
+              <div class="status-pills" id="status-pills">
+                <button type="button" class="pill active" data-status="all">Tất cả</button>
+                <button type="button" class="pill" data-status="enabled">Đang bật</button>
+                <button type="button" class="pill" data-status="running">Đang chạy</button>
+                <button type="button" class="pill" data-status="error">Lỗi</button>
+                <button type="button" class="pill" data-status="disabled">Đã tắt</button>
+              </div>
+            </div>
+            <div class="toolbar-actions">
+              <button type="button" id="btn-add-acc" class="btn btn-primary">+ Thêm acc</button>
+              <button type="button" id="btn-default-cfg" class="btn btn-ghost">⚙ Nhiệm vụ mặc định</button>
+              <button type="button" id="btn-enable-all" class="btn btn-ghost">Bật hết</button>
+              <button type="button" id="btn-disable-all" class="btn btn-ghost">Tắt hết</button>
+              <button type="button" id="btn-run-all" class="btn btn-emerald">▶ Chạy hết ngay</button>
+            </div>
+          </div>
+
+          <div id="selected-bulk-bar" class="bulk-select-bar hidden">
+            <span id="selected-count-label">Đã tích 0 acc</span>
+            <select id="bulk-move-group" class="input-dark sm"></select>
+            <button type="button" id="btn-bulk-move" class="btn btn-ghost sm">Chuyển nhóm</button>
+            <button type="button" id="btn-bulk-cfg" class="btn btn-ghost sm">⚙ Cài NV cho acc đã tích</button>
+            <button type="button" id="btn-bulk-run" class="btn btn-emerald sm">▶ Chạy acc đã tích</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:36px"><input type="checkbox" id="chk-select-all" /></th>
+                  <th style="width:36px">★</th>
+                  <th>Tài khoản / Nhân vật / Nhóm</th>
+                  <th>Server</th>
+                  <th>Trạng thái</th>
+                  <th>Lượt hôm nay / Lịch chạy</th>
+                  <th>Điều khiển</th>
+                </tr>
+              </thead>
+              <tbody id="accounts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DÒ KINH THÀNH -->
+      <section id="tab-kinhthanh" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="section-title">🔍 Dò Kinh Thành (Sứ Tiết Quan Phủ)</h2>
+          <p class="muted mb-12">Nhập tên nhân vật cần dò vị trí (Phủ Đệ / Quan Viện / Thư Viện / Thương Viện). Lệnh sẽ được đẩy thẳng xuống thiết bị Cloud Phone Runner của bạn — hoàn toàn miễn phí và lưu lại lịch sử tra cứu.</p>
+          <div class="form-grid-3">
+            <label class="field-label">Tên nhân vật cần tìm *
+              <input id="kt-query" class="input-dark" placeholder="Ví dụ: Gia Hân, CT- Kem..." />
+            </label>
+            <label class="field-label">Chọn tài khoản mồi (khuyên dùng clone)
+              <select id="kt-bait" class="input-dark"></select>
+            </label>
+            <label class="field-label">Thiết bị Runner thực thi
+              <select id="kt-runner" class="input-dark"></select>
+            </label>
+          </div>
+          <div class="row-actions mt-12">
+            <button type="button" id="btn-kt-search" class="btn btn-primary">🔍 Tìm người chơi</button>
+            <button type="button" id="btn-kt-refresh" class="btn btn-ghost">↻ Làm mới lịch sử</button>
+          </div>
+        </div>
+        <div class="card mt-16">
+          <h3 class="card-subtitle">Lịch sử nhân vật đã dò gần đây (xem lại miễn phí)</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Nhân vật</th>
+                  <th>Acc mồi / SV</th>
+                  <th>Trạng thái</th>
+                  <th>Kết quả vị trí</th>
+                </tr>
+              </thead>
+              <tbody id="kt-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HOẠT ĐỘNG & LOG -->
+      <section id="tab-logs" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar-row">
+            <h2 class="section-title">Hoạt động & Log chi tiết</h2>
+            <div class="row-actions">
+              <select id="log-account-filter" class="input-dark sm"></select>
+              <button type="button" id="btn-refresh-logs" class="btn btn-ghost">↻ Làm mới</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Tài khoản</th>
+                  <th>Kết quả</th>
+                  <th>Số bước</th>
+                  <th>Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: TRA CỨU & TÍNH TOÁN (6 SUB-TABS) -->
+      <section id="tab-calculators" class="tab-panel hidden">
+        <div class="card">
+          <div class="subtabs" id="calc-subtabs">
+            <button type="button" class="subtab active" data-calc="ids">1. Tra ID MK & HN</button>
+            <button type="button" class="subtab" data-calc="power">2. Thế Lực & Dame Võ</button>
+            <button type="button" class="subtab" data-calc="silver">3. Ngân Lượng Áo 501–600</button>
+            <button type="button" class="subtab" data-calc="hanlin">4. Tư Chất Hàn Lâm</button>
+            <button type="button" class="subtab" data-calc="heir">5. Đẻ Con & EXP Hồng Nhan</button>
+            <button type="button" class="subtab" data-calc="quick">6. Tiện ích tính nhanh</button>
+          </div>
+          <div id="calc-body" class="mt-16"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: THIẾT BỊ RUNNER / CLOUD PHONE -->
+      <section id="tab-runners" class="tab-panel hidden">
+        <div class="card">
+          <div class="toolbar-row">
+            <div>
+              <h2 class="section-title">📱 Thiết bị Runner / Cloud Phone</h2>
+              <p class="muted">Tạo Runner Token và dán vào mục <strong>Cài đặt → Kết nối TLQLG Cloud</strong> trên App TLQLG (đang chạy trên Cloud Phone LDCloud/UgPhone/Redfinger hoặc máy phụ).</p>
+            </div>
+            <div class="row-actions">
+              <input id="new-runner-name" class="input-dark sm" placeholder="Tên máy (VD: LDCloud #1)" />
+              <select id="new-runner-platform" class="input-dark sm">
+                <option value="CloudPhone">Cloud Phone (LDCloud/UgPhone)</option>
+                <option value="Android">Điện thoại phụ Android</option>
+                <option value="Emulator">Giả lập PC / VPS</option>
+              </select>
+              <button type="button" id="btn-create-runner" class="btn btn-primary">+ Tạo thiết bị</button>
+            </div>
+          </div>
+          <div id="runners-list" class="runner-grid mt-12"></div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="toolbar-row">
+            <h3 class="card-subtitle">Hàng đợi lệnh gần đây</h3>
+            <button type="button" id="btn-trigger-tick" class="btn btn-ghost sm">⏱ Kiểm tra lịch chạy ngay</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Mã lệnh</th>
+                  <th>Hành động</th>
+                  <th>Trạng thái</th>
+                  <th>Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody id="commands-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: HƯỚNG DẪN -->
+      <section id="tab-guide" class="tab-panel hidden">
+        <div class="guide-grid">
+          <div class="card">
+            <h3 class="card-subtitle gold">1. Chia nhóm acc ra chăm (Kế thừa 3 tầng)</h3>
+            <p class="muted">Hệ thống áp dụng thứ tự ưu tiên: <strong>Cài riêng từng acc &gt; Cài riêng nhóm tab &gt; Nhiệm vụ mặc định</strong>. Nhóm nào có cấu hình riêng sẽ hiển thị <strong>chấm xanh lá</strong>. Bạn có thể tạo nhóm <em>Acc chính</em> (bật full sự kiện, giờ vàng Boss) và nhóm <em>Clone cày tài nguyên</em> (chỉ bật Phủ trạch, Ngồi Thương Viện cấp 6, Nhà lao) cực kỳ gọn nhẹ.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-subtitle gold">2. Lịch chạy chu kỳ & Giờ vàng Boss</h3>
+            <p class="muted">Đặt số lượt chạy/ngày (mặc định 10 lượt = 2.4h/lần), tự động reset số lượt vào <strong>00:06 giờ VN</strong> mỗi ngày. Chế độ <strong>★ Ưu tiên chỉ đánh Boss</strong> tự đánh đúng khung giờ vàng: <em>Mông Cổ (12h–14h)</em>, <em>Cát Nhĩ Đan (20h–21h T2–T6)</em>, <em>Tam Phiên (20h–21h T7–CN)</em> mà không làm lệch chu kỳ thường.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-subtitle gold">3. Xử lý khi đăng nhập trùng</h3>
+            <p class="muted"><strong>Nhường người chơi &amp; đợi N giây</strong> (khuyên dùng cho acc chính): khi bạn mở game trên điện thoại cá nhân, Runner tự động tạm nghỉ N giây rồi mới chạy lại. <strong>Tranh login</strong>: tự thử lại sau 15 giây cho acc clone.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-subtitle gold">4. Bảo vệ KNB & An toàn tài khoản</h3>
+            <p class="muted">Toàn bộ tác vụ tiêu tốn KNB (Ghép thư 100/200 KNB, Mua Túi Thơm, Xây LM bằng KNB, Mua gói KNB) đều <strong>TẮT mặc định</strong>. TLQLG Cloud <strong>không bao giờ lưu mật khẩu game</strong> — thiết bị Cloud Phone đăng nhập trực tiếp qua danh sách tài khoản đã lưu trên game.</p>
+          </div>
+          <div class="card">
+            <h3 class="card-subtitle gold">5. Kết nối Cloud Phone chạy 24/7</h3>
+            <p class="muted">Cài game <em>Ta Là Quan Lão Gia</em> + App <strong>TLQLG</strong> lên 1 máy Cloud Phone (LDCloud / UgPhone / Redfinger). Mở tab <strong>Thiết bị Runner</strong> để tạo Token, nhập URL Server &amp; Token vào mục <strong>Cài đặt</strong> của App TLQLG. Từ đó bạn đi làm chỉ cần mở Web này trên điện thoại để quản lý 24/7.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: QUẢN TRỊ (ADMIN ONLY) -->
+      <section id="tab-admin" class="tab-panel hidden">
+        <div class="card">
+          <h2 class="section-title">★ Quản trị hệ thống (Đa người dùng)</h2>
+          <div id="admin-stats" class="kpi-strip mt-12"></div>
+          <div class="table-wrap mt-12">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tên hiển thị</th>
+                  <th>Email</th>
+                  <th>Vai trò</th>
+                  <th>Giới hạn Acc</th>
+                  <th>Số Acc / Runner</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD ACCOUNTS -->
+  <div id="modal-add-acc" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>+ Thêm tài khoản game</h3>
+        <button type="button" class="icon-close" data-close-modal="modal-add-acc">✕</button>
+      </div>
+      <div class="segmented mb-12" id="add-acc-tabs">
+        <button type="button" class="seg-btn active" data-add-mode="text">Nhập danh sách</button>
+        <button type="button" class="seg-btn" data-add-mode="file">Upload Excel / CSV</button>
+      </div>
+      <div class="form-grid-2 mb-12">
+        <label class="field-label">Server mặc định
+          <input id="add-default-server" class="input-dark" type="number" value="552" min="1" />
+        </label>
+        <label class="field-label">Gán vào nhóm tab
+          <select id="add-target-group" class="input-dark"></select>
+        </label>
+      </div>
+
+      <div id="add-mode-text">
+        <label class="field-label">Danh sách tài khoản (mỗi dòng 1 acc: <code>tai_khoan|server|ten_nhan_vat</code>)
+          <textarea id="add-raw-list" class="input-dark" rows="6" placeholder="sophandoianh|552|Gia Hân&#10;clone_01|563|Clone 1"></textarea>
+        </label>
+        <p class="muted sm-text mt-6">Lưu ý bảo mật: TLQLG Cloud không lưu mật khẩu game (nếu dán định dạng 4 cột có mật khẩu, hệ thống sẽ tự bỏ qua mật khẩu).</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-add-acc">Hủy</button>
+          <button type="button" id="btn-submit-bulk-text" class="btn btn-primary">Thêm danh sách</button>
+        </div>
+      </div>
+
+      <div id="add-mode-file" class="hidden">
+        <div class="row-actions mb-12">
+          <a href="/api/accounts/template.xlsx" class="btn btn-ghost">⬇ Tải file mẫu .xlsx</a>
+        </div>
+        <label class="field-label">Chọn file Excel (.xlsx) hoặc CSV (.csv)
+          <input id="add-file-input" class="input-dark" type="file" accept=".xlsx,.csv,.txt" />
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-add-acc">Hủy</button>
+          <button type="button" id="btn-submit-bulk-file" class="btn btn-primary">Nhập từ file</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: 5-TAB TASK CONFIG -->
+  <div id="modal-task-cfg" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="cfg-modal-title">⚙ Cài đặt nhiệm vụ</h3>
+          <div id="cfg-modal-subtitle" class="muted sm-text"></div>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="modal-task-cfg">✕</button>
+      </div>
+
+      <div id="cfg-account-group-row" class="mb-12 hidden">
+        <label class="field-label">Chuyển nhóm cho tài khoản này
+          <select id="cfg-account-group-select" class="input-dark sm"></select>
+        </label>
+      </div>
+
+      <div class="subtabs" id="cfg-subtabs">
+        <button type="button" class="subtab active" data-cfgtab="1">1. Phủ Trạch &amp; Sử Tiết</button>
+        <button type="button" class="subtab" data-cfgtab="2">2. Bản Đồ &amp; Đạo Cụ</button>
+        <button type="button" class="subtab" data-cfgtab="3">3. Liên Minh</button>
+        <button type="button" class="subtab" data-cfgtab="4">4. Phụ Bản &amp; Sự Kiện</button>
+        <button type="button" class="subtab" data-cfgtab="5">5. Thưởng &amp; Lịch chạy</button>
+      </div>
+
+      <div id="cfg-tabs-body" class="cfg-body"></div>
+
+      <div class="modal-foot wrap">
+        <button type="button" id="btn-cfg-safe-all" class="btn btn-ghost sm">Chọn tất cả (0 KNB)</button>
+        <button type="button" id="btn-cfg-clear-override" class="btn btn-danger sm hidden">Xóa cài riêng (về tầng trên)</button>
+        <div class="spacer"></div>
+        <button type="button" id="btn-cfg-apply-selected" class="btn btn-ghost sm hidden">Áp dụng cho acc đang tích</button>
+        <button type="button" id="btn-cfg-apply-all" class="btn btn-amber sm hidden">Áp dụng đè toàn bộ acc</button>
+        <button type="button" id="btn-cfg-save" class="btn btn-primary">Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RUN LOG DETAIL -->
+  <div id="modal-log-detail" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="log-detail-title">Chi tiết lượt chạy</h3>
+        <button type="button" class="icon-close" data-close-modal="modal-log-detail">✕</button>
+      </div>
+      <div id="log-detail-meta" class="muted sm-text mb-12"></div>
+      <div id="log-detail-steps" class="log-steps-list"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-log-detail">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: USER PROFILE -->
+  <div id="modal-profile" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Thông tin tài khoản</h3>
+        <button type="button" class="icon-close" data-close-modal="modal-profile">✕</button>
+      </div>
+      <div id="profile-info-box" class="card-soft mb-12"></div>
+      <form id="change-pw-form" class="auth-form">
+        <h4 class="card-subtitle">Đổi mật khẩu đăng nhập</h4>
+        <label class="field-label">Mật khẩu hiện tại
+          <input id="pw-current" class="input-dark" type="password" required />
+        </label>
+        <label class="field-label">Mật khẩu mới (≥ 6 ký tự)
+          <input id="pw-new" class="input-dark" type="password" required minlength="6" />
+        </label>
+        <button type="submit" class="btn btn-primary">Cập nhật mật khẩu</button>
+      </form>
+      <div class="modal-foot">
+        <button type="button" id="btn-logout" class="btn btn-danger">Đăng xuất</button>
+        <button type="button" class="btn btn-ghost" data-close-modal="modal-profile">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/calculators_data.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
