@@ -904,8 +904,8 @@
           <div class="cfg-group-title">Lịch chạy chu kỳ (Reset 00:06 VN) &amp; Xử lý đăng nhập trùng</div>
           <div class="form-grid-3">
             <label class="field-label">Số lượt chạy tối đa / ngày (1–100)
-              <input type="number" min="1" max="100" class="input-dark sm" data-cfg-num="runsPerDay" value="${rpd}" />
-              <span class="muted sm-text">≈ ${hrs} giờ / lần (~${Math.round(1440 / rpd)} phút)</span>
+              <input type="number" min="1" max="100" id="cfg-runs-per-day-input" class="input-dark sm" data-cfg-num="runsPerDay" value="${rpd}" />
+              <span id="cfg-runs-interval-hint" class="green sm-text">→ Mỗi ${Math.round(1440 / rpd)} phút (${hrs} giờ) quay lại chạy 1 lượt</span>
             </label>
             <label class="field-label">Khi bị đăng nhập trùng
               <select class="input-dark sm" data-cfg-str="loginConflictMode">

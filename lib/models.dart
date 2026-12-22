@@ -461,7 +461,7 @@ class TaskConfig {
 
   double get intervalHours => runsPerDay <= 0 ? 24.0 : 24.0 / runsPerDay;
 
-  /// Maps cloud task toggles to the exact 16 task names supported by the Flutter TLQLG executor.
+  /// Maps cloud task toggles to the exact 23 task names supported by the Flutter TLQLG executor.
   List<String> toFlutterTaskList() {
     final out = <String>[];
     if (phuTrach || hoaAn || hongNhan || nuoiCon) out.add('Phủ trạch');
@@ -475,10 +475,26 @@ class TaskConfig {
     if (thamHoi) out.add('Thăm hỏi');
     if (bangXepHang) out.add('Bảng xếp hạng');
     if (nhaLao) out.add('Nhà lao');
+    if (nganHieu) out.add('Ngân hiệu');
     if (homThu) out.add('Hòm thư');
     if (trungThuQuanPhu) out.add('Trưng thu quan phủ');
     if (tuNgoiPhu) out.add('Tự ngồi phủ');
     if (tuNgoiVien) out.add('Tự ngồi quan/thư/thương');
+    if (lmBuildMode != 'off' ||
+        lmBossMain ||
+        lmBossElite ||
+        lmQuickTutor ||
+        lmClaimRecharge ||
+        lmClaimTranhBa) {
+      out.add('Liên minh');
+    }
+    if (nhaMon) out.add('Nha môn');
+    if (dienVoDuong) out.add('Diễn võ');
+    if (tranhDoatZones.isNotEmpty) out.add('Mỏ tài nguyên');
+    if (bossMongCoMode != 'off') out.add('Boss Mông Cổ (12h-14h)');
+    if (bossCatNhiDanMode != 'off' || bossTamPhienMode != 'off') {
+      out.add('Boss Cát Nhĩ Đan (20h-21h)');
+    }
     if (nhatKyDuongThien) out.add('Nhất kỵ đương thiên');
     return out;
   }
