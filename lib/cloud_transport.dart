@@ -439,6 +439,11 @@ class CloudRunnerBridge {
       scheduler.conflictWaitMinutes = ((secs + 59) ~/ 60).clamp(1, 240);
     }
 
+    if (cfg['runsPerDay'] is num) {
+      scheduler.globalRunsPerDay =
+          (cfg['runsPerDay'] as num).toInt().clamp(1, 96);
+    }
+
     final phuLevelIdx = ((cfg['phuLevel'] as num?)?.toInt() ?? 4).clamp(1, 4);
     scheduler.sitPhuConfig = scheduler.sitPhuConfig.copyWith(
       level: PhuEstateLevel.fromLevel(phuLevelIdx),

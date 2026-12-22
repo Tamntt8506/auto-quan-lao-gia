@@ -402,6 +402,106 @@ class NhatKyConfig {
   }
 }
 
+/// Configuration for Liên Minh automation (all KNB-spending build options OFF by default).
+class AllianceTaskConfig {
+  final String buildMode; // off | item | knb_10 | knb_50 | knb_200
+  final bool bossMain;
+  final bool bossElite;
+  final bool quickTutor;
+  final bool claimRewards;
+
+  const AllianceTaskConfig({
+    this.buildMode = 'off',
+    this.bossMain = true,
+    this.bossElite = false,
+    this.quickTutor = true,
+    this.claimRewards = true,
+  });
+
+  AllianceTaskConfig copyWith({
+    String? buildMode,
+    bool? bossMain,
+    bool? bossElite,
+    bool? quickTutor,
+    bool? claimRewards,
+  }) => AllianceTaskConfig(
+        buildMode: buildMode ?? this.buildMode,
+        bossMain: bossMain ?? this.bossMain,
+        bossElite: bossElite ?? this.bossElite,
+        quickTutor: quickTutor ?? this.quickTutor,
+        claimRewards: claimRewards ?? this.claimRewards,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'buildMode': buildMode,
+        'bossMain': bossMain,
+        'bossElite': bossElite,
+        'quickTutor': quickTutor,
+        'claimRewards': claimRewards,
+      };
+
+  factory AllianceTaskConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const AllianceTaskConfig();
+    return AllianceTaskConfig(
+      buildMode: (json['buildMode'] as String? ?? 'off').trim(),
+      bossMain: json['bossMain'] as bool? ?? true,
+      bossElite: json['bossElite'] as bool? ?? false,
+      quickTutor: json['quickTutor'] as bool? ?? true,
+      claimRewards: json['claimRewards'] as bool? ?? true,
+    );
+  }
+}
+
+/// Configuration for Mỏ tài nguyên (Khu 1-4), Boss Mông Cổ / Cát Nhĩ Đan & Liên minh.
+class ExtendedTasksConfig {
+  final AllianceTaskConfig alliance;
+  final List<int> mineZones; // 1..4
+  final int bossRetainerLimit; // 0 = all free retainers
+
+  const ExtendedTasksConfig({
+    this.alliance = const AllianceTaskConfig(),
+    this.mineZones = const [1, 2, 3, 4],
+    this.bossRetainerLimit = 0,
+  });
+
+  ExtendedTasksConfig copyWith({
+    AllianceTaskConfig? alliance,
+    List<int>? mineZones,
+    int? bossRetainerLimit,
+  }) => ExtendedTasksConfig(
+        alliance: alliance ?? this.alliance,
+        mineZones: mineZones ?? this.mineZones,
+        bossRetainerLimit: (bossRetainerLimit ?? this.bossRetainerLimit).clamp(0, 200),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'alliance': alliance.toJson(),
+        'mineZones': mineZones,
+        'bossRetainerLimit': bossRetainerLimit,
+      };
+
+  factory ExtendedTasksConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ExtendedTasksConfig();
+    final rawZones = ((json['mineZones'] as List?) ?? const [1, 2, 3, 4])
+        .whereType<num>()
+        .map((e) => e.toInt())
+        .where((z) => z >= 1 && z <= 4)
+        .toSet()
+        .toList()
+      ..sort();
+    return ExtendedTasksConfig(
+      alliance: AllianceTaskConfig.fromJson(
+        json['alliance'] is Map
+            ? Map<String, dynamic>.from(json['alliance'] as Map)
+            : null,
+      ),
+      mineZones: rawZones.isEmpty ? const [1, 2, 3, 4] : rawZones,
+      bossRetainerLimit:
+          ((json['bossRetainerLimit'] as num?)?.toInt() ?? 0).clamp(0, 200),
+    );
+  }
+}
+
 typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
@@ -426,11 +526,18 @@ class AutoScheduler {
   PrisonMode prisonMode = PrisonMode.everyDayFull;
   LoginConflictMode loginConflictMode = LoginConflictMode.yieldPlayer;
   int conflictWaitMinutes = 60;
+  bool autoScheduleEnabled = false;
+  int globalRunsPerDay = 10;
+  final Map<String, int> lastCycleRunMs = {};
+  final Map<String, int> dailyCycleRuns = {};
+  String dailyCycleDayVn = '';
   // Per-profile cycle tracking: { 'day1': 'yyyy-MM-dd', 'doneDay': 'yyyy-MM-dd', 'forceDay2': bool }
   final Map<String, Map<String, dynamic>> prisonCycle = {};
   AutoSitPhuConfig sitPhuConfig = const AutoSitPhuConfig();
   AutoSitInstitutesConfig sitInstitutesConfig = const AutoSitInstitutesConfig();
   NhatKyConfig nhatKyConfig = const NhatKyConfig();
+  ExtendedTasksConfig extendedConfig = const ExtendedTasksConfig();
+  final Map<String, String> goldenBossDoneDay = {};
   final List<RunLogEntry> runLogs = [];
   final List<SeatSearchEntry> seatSearchHistory = [];
   bool running = false;
@@ -484,6 +591,18 @@ class AutoScheduler {
     if (rawWait is int && rawWait >= 1 && rawWait <= 240) {
       conflictWaitMinutes = rawWait;
     }
+    autoScheduleEnabled = data['autoScheduleEnabled'] as bool? ?? false;
+    final rawRuns = data['globalRunsPerDay'];
+    if (rawRuns is int && rawRuns >= 1 && rawRuns <= 96) {
+      globalRunsPerDay = rawRuns;
+    }
+    lastCycleRunMs
+      ..clear()
+      ..addAll(Map<String, int>.from((data['lastCycleRunMs'] as Map?) ?? const {}));
+    dailyCycleRuns
+      ..clear()
+      ..addAll(Map<String, int>.from((data['dailyCycleRuns'] as Map?) ?? const {}));
+    dailyCycleDayVn = data['dailyCycleDayVn'] as String? ?? '';
     prisonCycle.clear();
     final rawCycle = (data['prisonCycle'] as Map?) ?? const {};
     for (final entry in rawCycle.entries) {
@@ -504,6 +623,16 @@ class AutoScheduler {
           ? Map<String, dynamic>.from(data['nhatKyConfig'] as Map)
           : null,
     );
+    extendedConfig = ExtendedTasksConfig.fromJson(
+      data['extendedConfig'] is Map
+          ? Map<String, dynamic>.from(data['extendedConfig'] as Map)
+          : null,
+    );
+    goldenBossDoneDay
+      ..clear()
+      ..addAll(
+        Map<String, String>.from((data['goldenBossDoneDay'] as Map?) ?? const {}),
+      );
     runLogs
       ..clear()
       ..addAll(
@@ -535,10 +664,17 @@ class AutoScheduler {
       'prisonMode': prisonMode.id,
       'loginConflictMode': loginConflictMode.id,
       'conflictWaitMinutes': conflictWaitMinutes,
+      'autoScheduleEnabled': autoScheduleEnabled,
+      'globalRunsPerDay': globalRunsPerDay,
+      'lastCycleRunMs': lastCycleRunMs,
+      'dailyCycleRuns': dailyCycleRuns,
+      'dailyCycleDayVn': dailyCycleDayVn,
       'prisonCycle': prisonCycle,
       'sitPhuConfig': sitPhuConfig.toJson(),
       'sitInstitutesConfig': sitInstitutesConfig.toJson(),
       'nhatKyConfig': nhatKyConfig.toJson(),
+      'extendedConfig': extendedConfig.toJson(),
+      'goldenBossDoneDay': goldenBossDoneDay,
       'runLogs': runLogs.take(maxRunLogs).map((e) => e.toJson()).toList(),
       'seatSearchHistory': seatSearchHistory
           .take(maxSeatSearchHistory)
@@ -570,6 +706,149 @@ class AutoScheduler {
 
   Future<void> clearBlock(AccountProfile p) async {
     blockedUntil.remove(p.username);
+    await save();
+  }
+
+  /// Logical Vietnam auto day (YYYY-MM-DD), resetting at **00:06 VN (UTC+7)**.
+  static String logicalDayVn([DateTime? utcNow]) {
+    final vn = (utcNow ?? DateTime.now()).toUtc().add(const Duration(hours: 7));
+    final shifted = vn.subtract(const Duration(minutes: 6));
+    final y = shifted.year.toString().padLeft(4, '0');
+    final m = shifted.month.toString().padLeft(2, '0');
+    final d = shifted.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  /// True during Boss Mông Cổ Golden Hour: **12:00–13:59 Vietnam time (UTC+7)** daily.
+  static bool isMongCoWindowVn([DateTime? utcNow]) {
+    final vn = (utcNow ?? DateTime.now()).toUtc().add(const Duration(hours: 7));
+    return vn.hour >= 12 && vn.hour < 14;
+  }
+
+  /// True during Evening Boss Golden Hour: **20:00–20:59 Vietnam time (UTC+7)** daily
+  /// (Mon–Fri: Cát Nhĩ Đan, Sat–Sun: Tam Phiên).
+  static bool isCatNhiDanWindowVn([DateTime? utcNow]) {
+    final vn = (utcNow ?? DateTime.now()).toUtc().add(const Duration(hours: 7));
+    return vn.hour == 20;
+  }
+
+  static String eveningBossNameVn([DateTime? utcNow]) {
+    final vn = (utcNow ?? DateTime.now()).toUtc().add(const Duration(hours: 7));
+    return (vn.weekday == DateTime.saturday || vn.weekday == DateTime.sunday)
+        ? 'Tam Phiên'
+        : 'Cát Nhĩ Đan';
+  }
+
+  bool isGoldenHourBossDue(
+    AccountProfile p, {
+    required Map<String, bool> tasks,
+    DateTime? utcNow,
+  }) {
+    if (remaining(p) > Duration.zero) return false;
+    final day = logicalDayVn(utcNow);
+    final pk = key(p);
+    if (tasks['Boss Mông Cổ (12h-14h)'] == true &&
+        isMongCoWindowVn(utcNow) &&
+        goldenBossDoneDay['$pk:mongco'] != day) {
+      return true;
+    }
+    if (tasks['Boss Cát Nhĩ Đan (20h-21h)'] == true &&
+        isCatNhiDanWindowVn(utcNow) &&
+        goldenBossDoneDay['$pk:catnhidan'] != day) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> recordGoldenBossDone(
+    AccountProfile p,
+    String bossTag, [
+    DateTime? utcNow,
+  ]) async {
+    goldenBossDoneDay['${key(p)}:$bossTag'] = logicalDayVn(utcNow);
+    await save();
+  }
+
+  /// Divides 24 hours (1440 minutes) evenly by [runsPerDay] (1..96).
+  static int intervalMinutesForRuns(int runsPerDay) =>
+      (1440 / runsPerDay.clamp(1, 96)).round().clamp(15, 1440);
+
+  /// Human-readable Vietnamese interval, e.g. `144 phút (2 giờ 24 phút)`.
+  static String formatInterval(int runsPerDay) {
+    final mins = intervalMinutesForRuns(runsPerDay);
+    if (mins < 60) return '$mins phút';
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    return m == 0 ? '$mins phút ($h giờ)' : '$mins phút ($h giờ $m phút)';
+  }
+
+  void _ensureLogicalDayVn([DateTime? utcNow]) {
+    final today = logicalDayVn(utcNow);
+    if (dailyCycleDayVn != today) {
+      dailyCycleDayVn = today;
+      dailyCycleRuns.clear();
+    }
+  }
+
+  int runsTodayFor(AccountProfile p, [DateTime? utcNow]) {
+    _ensureLogicalDayVn(utcNow);
+    return dailyCycleRuns[key(p)] ?? 0;
+  }
+
+  DateTime? nextCycleAtFor(
+    AccountProfile p, {
+    required int runsPerDay,
+    DateTime? utcNow,
+  }) {
+    final now = (utcNow ?? DateTime.now()).toUtc();
+    _ensureLogicalDayVn(now);
+    final count = dailyCycleRuns[key(p)] ?? 0;
+    if (count >= runsPerDay.clamp(1, 96)) {
+      // Wait until next 00:06 VN reset.
+      final vnNow = now.add(const Duration(hours: 7));
+      var nextResetVn = DateTime.utc(vnNow.year, vnNow.month, vnNow.day, 0, 6);
+      if (!nextResetVn.isAfter(vnNow)) {
+        nextResetVn = nextResetVn.add(const Duration(days: 1));
+      }
+      return nextResetVn.subtract(const Duration(hours: 7)).toLocal();
+    }
+    final lastMs = lastCycleRunMs[key(p)];
+    if (lastMs == null) return now.toLocal();
+    final mins = intervalMinutesForRuns(runsPerDay);
+    return DateTime.fromMillisecondsSinceEpoch(
+      lastMs + mins * 60 * 1000,
+    );
+  }
+
+  bool isDueForCycle(
+    AccountProfile p, {
+    required int runsPerDay,
+    DateTime? utcNow,
+  }) {
+    final now = (utcNow ?? DateTime.now()).toUtc();
+    _ensureLogicalDayVn(now);
+    if (remaining(p) > Duration.zero) return false;
+    final count = dailyCycleRuns[key(p)] ?? 0;
+    if (count >= runsPerDay.clamp(1, 96)) return false;
+    final lastMs = lastCycleRunMs[key(p)];
+    if (lastMs == null) return true;
+    final intervalMs = intervalMinutesForRuns(runsPerDay) * 60 * 1000;
+    return now.millisecondsSinceEpoch >= lastMs + intervalMs;
+  }
+
+  Future<void> recordCycleCompleted(AccountProfile p, [DateTime? utcNow]) async {
+    final now = (utcNow ?? DateTime.now()).toUtc();
+    _ensureLogicalDayVn(now);
+    final k = key(p);
+    dailyCycleRuns[k] = (dailyCycleRuns[k] ?? 0) + 1;
+    lastCycleRunMs[k] = now.millisecondsSinceEpoch;
+    await save();
+  }
+
+  Future<void> resetCycleTimers() async {
+    lastCycleRunMs.clear();
+    dailyCycleRuns.clear();
+    dailyCycleDayVn = logicalDayVn();
     await save();
   }
 
@@ -753,6 +1032,7 @@ class AutoScheduler {
           }
           var profileDuplicateLogin = false;
           var profileHadError = false;
+          var consecutiveUncertain = 0;
           for (final task in selectedTasks) {
             if (!running) break;
             if (!hasPendingTask(p, task)) continue;
@@ -807,6 +1087,7 @@ class AutoScheduler {
             if (!running) break;
             if (outcome == TaskOutcome.completed ||
                 outcome == TaskOutcome.noFreeAttempts) {
+              consecutiveUncertain = 0;
               checkedThisRun.putIfAbsent(id, () => <String>{}).add(task);
               if (outcome == TaskOutcome.noFreeAttempts) {
                 noFreeAttempts.putIfAbsent(id, () => <String>{}).add(task);
@@ -817,12 +1098,20 @@ class AutoScheduler {
               onUpdate();
             } else {
               profileHadError = true;
+              consecutiveUncertain++;
               checkedThisRun.putIfAbsent(id, () => <String>{}).add(task);
               skippedAnyTask = true;
               skippedReasons.add('${p.username} · $task');
               interrupted[id] = task;
               await save();
               onUpdate();
+              if (consecutiveUncertain >= 4) {
+                checkedThisRun[id]!.addAll(selectedTasks);
+                skippedReasons.add(
+                  'Tự dừng (${p.username}: 4 mục liên tiếp chưa nhận diện được màn hình)',
+                );
+                break;
+              }
               final recovered = recoverAfterFailure == null
                   ? true
                   : await recoverAfterFailure();

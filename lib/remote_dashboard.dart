@@ -48,6 +48,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     'Lưu đày',
     'Thông thương',
     'Nhà lao',
+    'Ngân hiệu',
     'Thăm hỏi',
     'Tàng Kinh Các',
     'Thư viện',
@@ -57,6 +58,12 @@ class _AutoModeShellState extends State<AutoModeShell> {
     'Trưng thu quan phủ',
     'Tự ngồi phủ',
     'Tự ngồi quan/thư/thương',
+    'Liên minh',
+    'Nha môn',
+    'Diễn võ',
+    'Mỏ tài nguyên',
+    'Boss Mông Cổ (12h-14h)',
+    'Boss Cát Nhĩ Đan (20h-21h)',
     'Nhất kỵ đương thiên',
   ];
   List<AccountProfile> profiles = [];
@@ -71,6 +78,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
   final _cloudUrlCtrl = TextEditingController();
   final _cloudTokenCtrl = TextEditingController();
   final _cloudDeviceCtrl = TextEditingController();
+  final _runsPerDayCtrl = TextEditingController(text: '10');
   bool _cloudAutoConnect = false;
   bool _cloudTesting = false;
   String? _cloudStatusMessage;
@@ -89,6 +97,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     _cloudUrlCtrl.dispose();
     _cloudTokenCtrl.dispose();
     _cloudDeviceCtrl.dispose();
+    _runsPerDayCtrl.dispose();
     super.dispose();
   }
 
@@ -115,6 +124,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     _cloudUrlCtrl.text = cloudCfg.serverUrl;
     _cloudTokenCtrl.text = cloudCfg.runnerToken;
     _cloudDeviceCtrl.text = cloudCfg.deviceName;
+    _runsPerDayCtrl.text = savedScheduler.globalRunsPerDay.toString();
     setState(() {
       _cloudConfig = cloudCfg;
       _cloudTransport = activeCloudTransport;
@@ -290,6 +300,29 @@ class _AutoModeShellState extends State<AutoModeShell> {
     if (conflictMode != null) current.loginConflictMode = conflictMode;
     if (waitMinutes != null) current.conflictWaitMinutes = waitMinutes;
     await current.save();
+    cloudConfigRevision.value++;
+    if (!mounted) return;
+    setState(() => scheduler = current);
+  }
+
+  Future<void> _updateSchedule247({
+    bool? enabled,
+    int? runsPerDay,
+    bool resetTimers = false,
+  }) async {
+    final current = scheduler ?? AutoScheduler();
+    await current.load();
+    if (enabled != null) current.autoScheduleEnabled = enabled;
+    if (runsPerDay != null) {
+      current.globalRunsPerDay = runsPerDay.clamp(1, 96);
+      _runsPerDayCtrl.text = current.globalRunsPerDay.toString();
+    }
+    if (resetTimers) {
+      await current.resetCycleTimers();
+    } else {
+      await current.save();
+    }
+    cloudConfigRevision.value++;
     if (!mounted) return;
     setState(() => scheduler = current);
   }
@@ -395,10 +428,130 @@ class _AutoModeShellState extends State<AutoModeShell> {
     final conflictMode =
         current?.loginConflictMode ?? LoginConflictMode.yieldPlayer;
     final waitMinutes = current?.conflictWaitMinutes ?? 60;
+    final auto247 = current?.autoScheduleEnabled ?? false;
+    final runsPerDay = current?.globalRunsPerDay ?? 10;
 
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.schedule, color: Color(0xFF10B981), size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Lịch tự chạy 24/7 (Chia lượt theo ngày)',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Bật tự động lặp lịch 24/7'),
+                subtitle: const Text(
+                  'Tự quay lại chạy đúng chu kỳ trên Cloud Phone / máy treo 24/7',
+                ),
+                value: auto247,
+                onChanged: (v) => _updateSchedule247(enabled: v),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 112,
+                    child: TextField(
+                      controller: _runsPerDayCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'Số lượt / ngày',
+                        hintText: '1 - 96',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (val) {
+                        final n = int.tryParse(val.trim());
+                        if (n != null && n >= 1) {
+                          _updateSchedule247(runsPerDay: n.clamp(1, 96));
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF131D33),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Text(
+                        '$runsPerDay lượt/ngày → mỗi ${AutoScheduler.formatInterval(runsPerDay)} quay lại chạy 1 lượt',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF10B981),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in const [4, 6, 8, 10, 12, 24, 48])
+                    ChoiceChip(
+                      label: Text(
+                        '$preset lượt (${AutoScheduler.intervalMinutesForRuns(preset)}p)',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      selected: runsPerDay == preset,
+                      onSelected: (_) => _updateSchedule247(runsPerDay: preset),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                '• Reset số lượt hằng ngày lúc 00:06 giờ Việt Nam.\n'
+                '• Nhóm hoặc acc có cài riêng số lượt/ngày sẽ tự chạy theo chu kỳ riêng của nhóm/acc đó.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    await _updateSchedule247(resetTimers: true);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Đã đặt lại bộ đếm lượt 24/7 hôm nay.'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.restart_alt, size: 17),
+                  label: const Text('Đặt lại bộ đếm hôm nay'),
+                ),
+              ),
+            ],
+          ),
+        ),
         panel(
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,

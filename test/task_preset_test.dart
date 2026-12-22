@@ -136,4 +136,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Mặc định ·'), findsOneWidget);
   });
+
+  test('24/7 cyclic scheduler divides runs/day into minutes and respects Golden-Hour Boss windows', () async {
+    expect(AutoScheduler.intervalMinutesForRuns(4), 360);
+    expect(AutoScheduler.intervalMinutesForRuns(6), 240);
+    expect(AutoScheduler.intervalMinutesForRuns(10), 144);
+    expect(AutoScheduler.intervalMinutesForRuns(24), 60);
+    expect(AutoScheduler.intervalMinutesForRuns(48), 30);
+    expect(AutoScheduler.formatInterval(10), '144 phút (2 giờ 24 phút)');
+
+    // 00:05 VN belongs to previous logical day; 00:06 VN rolls over
+    expect(
+      AutoScheduler.logicalDayVn(DateTime.utc(2026, 6, 14, 17, 5)),
+      '2026-06-14',
+    );
+    expect(
+      AutoScheduler.logicalDayVn(DateTime.utc(2026, 6, 14, 17, 6)),
+      '2026-06-15',
+    );
+
+    const prof = AccountProfile(username: 'sophandoianh', server: 552);
+    final sched = AutoScheduler()
+      ..autoScheduleEnabled = true
+      ..globalRunsPerDay = 12; // 120 minutes/cycle
+    final t0 = DateTime.utc(2026, 6, 15, 2, 0); // 09:00 VN Mon
+    expect(sched.isDueForCycle(prof, runsPerDay: 12, utcNow: t0), isTrue);
+
+    await sched.recordCycleCompleted(prof, t0);
+    expect(sched.runsTodayFor(prof, t0), 1);
+    // 60 minutes later -> not yet due (interval is 120 minutes)
+    expect(
+      sched.isDueForCycle(
+        prof,
+        runsPerDay: 12,
+        utcNow: t0.add(const Duration(minutes: 60)),
+      ),
+      isFalse,
+    );
+    // 120 minutes later -> due again!
+    expect(
+      sched.isDueForCycle(
+        prof,
+        runsPerDay: 12,
+        utcNow: t0.add(const Duration(minutes: 120)),
+      ),
+      isTrue,
+    );
+
+    // Golden-Hour Boss windows: 12:30 VN -> Mông Cổ; 20:30 VN Mon -> Cát Nhĩ Đan; 20:30 VN Sat -> Tam Phiên
+    final mongCoUtc = DateTime.utc(2026, 6, 15, 5, 30); // 12:30 VN
+    final catNhiDanUtc = DateTime.utc(2026, 6, 15, 13, 30); // 20:30 VN Mon
+    final tamPhienUtc = DateTime.utc(2026, 6, 20, 13, 30); // 20:30 VN Sat
+
+    expect(AutoScheduler.isMongCoWindowVn(mongCoUtc), isTrue);
+    expect(AutoScheduler.isCatNhiDanWindowVn(catNhiDanUtc), isTrue);
+    expect(AutoScheduler.eveningBossNameVn(catNhiDanUtc), 'Cát Nhĩ Đan');
+    expect(AutoScheduler.eveningBossNameVn(tamPhienUtc), 'Tam Phiên');
+
+    const bossTasks = {
+      'Boss Mông Cổ (12h-14h)': true,
+      'Boss Cát Nhĩ Đan (20h-21h)': true,
+    };
+    expect(
+      sched.isGoldenHourBossDue(prof, tasks: bossTasks, utcNow: mongCoUtc),
+      isTrue,
+    );
+    await sched.recordGoldenBossDone(prof, 'mongco', mongCoUtc);
+    expect(
+      sched.isGoldenHourBossDue(prof, tasks: bossTasks, utcNow: mongCoUtc),
+      isFalse,
+    );
+  });
 }

@@ -20,10 +20,17 @@ class ProfileTaskPreset {
     'Thăm hỏi',
     'Nhà lao',
     'Binh khố',
+    'Ngân hiệu',
     'Tàng Kinh Các',
     'Thảo phạt',
     'Thông thương',
     'Bảng xếp hạng',
+    'Liên minh',
+    'Nha môn',
+    'Diễn võ',
+    'Mỏ tài nguyên',
+    'Boss Mông Cổ (12h-14h)',
+    'Boss Cát Nhĩ Đan (20h-21h)',
     'Nhất kỵ đương thiên',
     'Hòm thư',
   ];
@@ -47,6 +54,7 @@ class ProfileTaskPreset {
         'Thăm hỏi',
         'Nhà lao',
         'Binh khố',
+        'Ngân hiệu',
         'Tàng Kinh Các',
         'Thảo phạt',
         'Thông thương',
@@ -54,8 +62,19 @@ class ProfileTaskPreset {
       ],
     ),
     (
-      title: '3. Phụ Bản & Thưởng',
+      title: '3. Liên Minh',
       items: [
+        'Liên minh',
+      ],
+    ),
+    (
+      title: '4. Phụ Bản, Mỏ & Giờ Vàng Boss',
+      items: [
+        'Nha môn',
+        'Diễn võ',
+        'Mỏ tài nguyên',
+        'Boss Mông Cổ (12h-14h)',
+        'Boss Cát Nhĩ Đan (20h-21h)',
         'Nhất kỵ đương thiên',
         'Hòm thư',
       ],
@@ -63,22 +82,29 @@ class ProfileTaskPreset {
   ];
 
   final Map<String, bool> tasks;
+  final int runsPerDay;
   final int thaoPhatLimit;
   final int thongThuongLimit;
   final PrisonMode prisonMode;
   final AutoSitPhuConfig sitPhuConfig;
   final AutoSitInstitutesConfig sitInstitutesConfig;
   final NhatKyConfig nhatKyConfig;
+  final ExtendedTasksConfig extendedConfig;
 
   const ProfileTaskPreset({
     required this.tasks,
+    this.runsPerDay = 10,
     this.thaoPhatLimit = 10,
     this.thongThuongLimit = 10,
     this.prisonMode = PrisonMode.everyDayFull,
     this.sitPhuConfig = const AutoSitPhuConfig(),
     this.sitInstitutesConfig = const AutoSitInstitutesConfig(),
     this.nhatKyConfig = const NhatKyConfig(),
+    this.extendedConfig = const ExtendedTasksConfig(),
   });
+
+  int get intervalMinutes => AutoScheduler.intervalMinutesForRuns(runsPerDay);
+  String get intervalLabel => AutoScheduler.formatInterval(runsPerDay);
 
   List<String> get enabledTasks => [
         for (final t in allSupportedTasks)
@@ -94,30 +120,36 @@ class ProfileTaskPreset {
 
   ProfileTaskPreset copyWith({
     Map<String, bool>? tasks,
+    int? runsPerDay,
     int? thaoPhatLimit,
     int? thongThuongLimit,
     PrisonMode? prisonMode,
     AutoSitPhuConfig? sitPhuConfig,
     AutoSitInstitutesConfig? sitInstitutesConfig,
     NhatKyConfig? nhatKyConfig,
+    ExtendedTasksConfig? extendedConfig,
   }) => ProfileTaskPreset(
         tasks: tasks ?? Map<String, bool>.from(this.tasks),
+        runsPerDay: (runsPerDay ?? this.runsPerDay).clamp(1, 96),
         thaoPhatLimit: thaoPhatLimit ?? this.thaoPhatLimit,
         thongThuongLimit: thongThuongLimit ?? this.thongThuongLimit,
         prisonMode: prisonMode ?? this.prisonMode,
         sitPhuConfig: sitPhuConfig ?? this.sitPhuConfig,
         sitInstitutesConfig: sitInstitutesConfig ?? this.sitInstitutesConfig,
         nhatKyConfig: nhatKyConfig ?? this.nhatKyConfig,
+        extendedConfig: extendedConfig ?? this.extendedConfig,
       );
 
   Map<String, dynamic> toJson() => {
         'tasks': tasks,
+        'runsPerDay': runsPerDay,
         'thaoPhatLimit': thaoPhatLimit,
         'thongThuongLimit': thongThuongLimit,
         'prisonMode': prisonMode.id,
         'sitPhuConfig': sitPhuConfig.toJson(),
         'sitInstitutesConfig': sitInstitutesConfig.toJson(),
         'nhatKyConfig': nhatKyConfig.toJson(),
+        'extendedConfig': extendedConfig.toJson(),
       };
 
   factory ProfileTaskPreset.fromJson(Map<String, dynamic> json) {
@@ -129,6 +161,7 @@ class ProfileTaskPreset {
     };
     return ProfileTaskPreset(
       tasks: tasksMap,
+      runsPerDay: ((json['runsPerDay'] as num?)?.toInt() ?? 10).clamp(1, 96),
       thaoPhatLimit:
           ((json['thaoPhatLimit'] as num?)?.toInt() ?? 10).clamp(1, 999),
       thongThuongLimit:
@@ -149,6 +182,11 @@ class ProfileTaskPreset {
             ? Map<String, dynamic>.from(json['nhatKyConfig'] as Map)
             : null,
       ),
+      extendedConfig: ExtendedTasksConfig.fromJson(
+        json['extendedConfig'] is Map
+            ? Map<String, dynamic>.from(json['extendedConfig'] as Map)
+            : null,
+      ),
     );
   }
 
@@ -165,6 +203,7 @@ class ProfileTaskPreset {
         ((cfg['retainersPerSeat'] as num?)?.toInt() ?? 1).clamp(1, 5);
     return ProfileTaskPreset(
       tasks: tasksMap,
+      runsPerDay: ((cfg['runsPerDay'] as num?)?.toInt() ?? 10).clamp(1, 96),
       thaoPhatLimit:
           ((cfg['thaoPhatStages'] as num?)?.toInt() ?? 10).clamp(1, 999),
       thongThuongLimit:
@@ -200,6 +239,23 @@ class ProfileTaskPreset {
         retainerOrder: NhatKyOrder.fromId(cfg['nhatKyRetainerOrder'] as String?),
         designatedRetainer:
             (cfg['nhatKyDesignatedRetainer'] as String? ?? '').trim(),
+      ),
+      extendedConfig: ExtendedTasksConfig(
+        alliance: AllianceTaskConfig(
+          buildMode: (cfg['lmBuildMode'] as String? ?? 'off').trim(),
+          bossMain: cfg['lmBossMain'] as bool? ?? false,
+          bossElite: cfg['lmBossElite'] as bool? ?? false,
+          quickTutor: cfg['lmQuickTutor'] as bool? ?? false,
+          claimRewards: (cfg['lmClaimRecharge'] as bool? ?? false) ||
+              (cfg['lmClaimTranhBa'] as bool? ?? false),
+        ),
+        mineZones: ((cfg['tranhDoatZones'] as List?) ?? const [1, 2, 3, 4])
+            .whereType<num>()
+            .map((e) => e.toInt())
+            .where((z) => z >= 1 && z <= 4)
+            .toList(),
+        bossRetainerLimit:
+            ((cfg['bossRetainerLimit'] as num?)?.toInt() ?? 0).clamp(0, 200),
       ),
     );
   }
@@ -326,14 +382,19 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
   String clearButtonLabel = 'Xóa cài riêng',
 }) async {
   var draftTasks = Map<String, bool>.from(initialPreset.tasks);
+  var draftRunsPerDay = initialPreset.runsPerDay.clamp(1, 96);
   var prisonMode = initialPreset.prisonMode;
   var sitPhu = initialPreset.sitPhuConfig;
   var sitInst = initialPreset.sitInstitutesConfig;
   var nhatKy = initialPreset.nhatKyConfig;
+  var extCfg = initialPreset.extendedConfig;
 
+  final runsCtrl = TextEditingController(text: draftRunsPerDay.toString());
   final tpCtrl = TextEditingController(text: initialPreset.thaoPhatLimit.toString());
   final ttCtrl = TextEditingController(text: initialPreset.thongThuongLimit.toString());
   final nkRetainerCtrl = TextEditingController(text: nhatKy.designatedRetainer);
+  final bossLimitCtrl =
+      TextEditingController(text: extCfg.bossRetainerLimit.toString());
 
   try {
     return await showDialog<TaskPresetEditorResult>(
@@ -375,6 +436,68 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF131D33),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFF263656)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Lịch chạy 24/7 riêng (số lượt / ngày)',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFDDB66B),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              SizedBox(
+                                width: 88,
+                                child: TextField(
+                                  controller: runsCtrl,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [
+                                    FilteringTextInputFormatter.digitsOnly,
+                                  ],
+                                  decoration: const InputDecoration(
+                                    labelText: 'Lượt/ngày',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  onChanged: (v) {
+                                    final parsed = int.tryParse(v.trim());
+                                    if (parsed != null && parsed >= 1) {
+                                      setDlg(
+                                        () => draftRunsPerDay =
+                                            parsed.clamp(1, 96),
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '→ Quay lại sau mỗi\n${AutoScheduler.formatInterval(draftRunsPerDay)}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF10B981),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                     Row(
                       children: [
                         Text(
@@ -632,6 +755,115 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                               ),
                             ),
                           ),
+                        if (taskName == 'Liên minh' &&
+                            draftTasks[taskName] == true)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 4, 8),
+                            child: Column(
+                              children: [
+                                SwitchListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('Phụ đạo nhanh LM', style: TextStyle(fontSize: 13)),
+                                  value: extCfg.alliance.quickTutor,
+                                  onChanged: (v) => setDlg(() => extCfg = extCfg.copyWith(
+                                        alliance: extCfg.alliance.copyWith(quickTutor: v),
+                                      )),
+                                ),
+                                SwitchListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('Đánh Boss Liên Minh (miễn phí)', style: TextStyle(fontSize: 13)),
+                                  value: extCfg.alliance.bossMain,
+                                  onChanged: (v) => setDlg(() => extCfg = extCfg.copyWith(
+                                        alliance: extCfg.alliance.copyWith(bossMain: v),
+                                      )),
+                                ),
+                                SwitchListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: const Text('Nhận thưởng Nạp / Tranh Bá LM', style: TextStyle(fontSize: 13)),
+                                  value: extCfg.alliance.claimRewards,
+                                  onChanged: (v) => setDlg(() => extCfg = extCfg.copyWith(
+                                        alliance: extCfg.alliance.copyWith(claimRewards: v),
+                                      )),
+                                ),
+                                DropdownButtonFormField<String>(
+                                  initialValue: extCfg.alliance.buildMode,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Xây dựng Liên Minh (mặc định Tắt)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: const [
+                                    DropdownMenuItem(value: 'off', child: Text('Tắt (không tiêu KNB)')),
+                                    DropdownMenuItem(value: 'item', child: Text('Chỉ dùng Vật phẩm / Miễn phí')),
+                                  ],
+                                  onChanged: (v) {
+                                    if (v != null) {
+                                      setDlg(() => extCfg = extCfg.copyWith(
+                                            alliance: extCfg.alliance.copyWith(buildMode: v),
+                                          ));
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (taskName == 'Mỏ tài nguyên' &&
+                            draftTasks[taskName] == true)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 4, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Chọn khu Mỏ tài nguyên (Tranh Đoạt):',
+                                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    for (var z = 1; z <= 4; z++)
+                                      FilterChip(
+                                        label: Text('Khu $z'),
+                                        selected: extCfg.mineZones.contains(z),
+                                        onSelected: (sel) => setDlg(() {
+                                          final next = {...extCfg.mineZones};
+                                          if (sel) {
+                                            next.add(z);
+                                          } else if (next.length > 1) {
+                                            next.remove(z);
+                                          }
+                                          final sorted = next.toList()..sort();
+                                          extCfg = extCfg.copyWith(mineZones: sorted);
+                                        }),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        if ((taskName == 'Boss Mông Cổ (12h-14h)' ||
+                                taskName == 'Boss Cát Nhĩ Đan (20h-21h)') &&
+                            draftTasks[taskName] == true)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 4, 8),
+                            child: TextField(
+                              controller: bossLimitCtrl,
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              decoration: const InputDecoration(
+                                labelText: 'Giới hạn số MK đánh Boss (0 = tất cả miễn phí)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
                         if (taskName == 'Nhất kỵ đương thiên' &&
                             draftTasks[taskName] == true)
                           Padding(
@@ -701,6 +933,9 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
               ),
               FilledButton(
                 onPressed: () {
+                  final rpd =
+                      (int.tryParse(runsCtrl.text.trim()) ?? draftRunsPerDay)
+                          .clamp(1, 96);
                   final tp = (int.tryParse(tpCtrl.text.trim()) ?? 10).clamp(1, 999);
                   final tt = (int.tryParse(ttCtrl.text.trim()) ?? 10).clamp(1, 999);
                   Navigator.pop(
@@ -708,6 +943,7 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                     TaskPresetEditorResult(
                       preset: ProfileTaskPreset(
                         tasks: draftTasks,
+                        runsPerDay: rpd,
                         thaoPhatLimit: tp,
                         thongThuongLimit: tt,
                         prisonMode: prisonMode,
@@ -715,6 +951,11 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                         sitInstitutesConfig: sitInst,
                         nhatKyConfig: nhatKy.copyWith(
                           designatedRetainer: nkRetainerCtrl.text.trim(),
+                        ),
+                        extendedConfig: extCfg.copyWith(
+                          bossRetainerLimit:
+                              (int.tryParse(bossLimitCtrl.text.trim()) ?? 0)
+                                  .clamp(0, 200),
                         ),
                       ),
                     ),
@@ -728,8 +969,10 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
       ),
     );
   } finally {
+    runsCtrl.dispose();
     tpCtrl.dispose();
     ttCtrl.dispose();
     nkRetainerCtrl.dispose();
+    bossLimitCtrl.dispose();
   }
 }

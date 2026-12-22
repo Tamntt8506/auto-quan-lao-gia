@@ -56,6 +56,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int androidSdkInt = 30;
   Timer? _accessibilityRetryTimer;
   Timer? _cloudPollTimer;
+  Timer? _schedule247Timer;
   CloudRunnerBridge? _cloudBridge;
   bool _cloudPollInFlight = false;
   String? _activeCloudCommandId;
@@ -88,46 +89,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     'Thăm hỏi': true,
     'Bảng xếp hạng': false,
     'Nhà lao': true,
+    'Ngân hiệu': false,
     'Hòm thư': false,
     'Trưng thu quan phủ': false,
     'Tự ngồi phủ': false,
     'Tự ngồi quan/thư/thương': false,
+    'Liên minh': false,
+    'Nha môn': false,
+    'Diễn võ': false,
+    'Mỏ tài nguyên': false,
+    'Boss Mông Cổ (12h-14h)': false,
+    'Boss Cát Nhĩ Đan (20h-21h)': false,
     'Nhất kỵ đương thiên': false,
   };
 
-  static const _taskGroups = <({String title, List<String> items})>[
-    (
-      title: '1. Phủ Trạch & Sử Tiết Quan Phủ',
-      items: [
-        'Phủ trạch',
-        'Hoàng cung',
-        'Thư viện',
-        'Lưu đày',
-        'Trưng thu quan phủ',
-        'Tự ngồi phủ',
-        'Tự ngồi quan/thư/thương',
-      ],
-    ),
-    (
-      title: '2. Bản Đồ & Đạo Cụ',
-      items: [
-        'Thăm hỏi',
-        'Nhà lao',
-        'Binh khố',
-        'Tàng Kinh Các',
-        'Thảo phạt',
-        'Thông thương',
-        'Bảng xếp hạng',
-      ],
-    ),
-    (
-      title: '3. Phụ Bản & Thưởng',
-      items: [
-        'Nhất kỵ đương thiên',
-        'Hòm thư',
-      ],
-    ),
-  ];
+  static const _taskGroups = ProfileTaskPreset.taskGroups;
 
   final _attemptInputs = {
     for (final task in AutoScheduler.configurableLimits)
@@ -173,13 +149,84 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ]);
     await _consumePendingOverlayCommand();
     await _reloadCloudRunner();
+    _syncSchedule247Timer();
   }
 
   void _onCloudConfigChanged() {
     loadProfiles();
     _loadPresets();
-    loadProgress();
+    loadProgress().then((_) => _syncSchedule247Timer());
     _reloadCloudRunner();
+  }
+
+  void _syncSchedule247Timer() {
+    _schedule247Timer?.cancel();
+    _schedule247Timer = null;
+    if (!scheduler.autoScheduleEnabled) {
+      if (mounted) setState(() {});
+      return;
+    }
+    // Keep foreground overlay alive on Cloud Phone when 24/7 schedule is ON.
+    if (canDrawOverlays && !overlayVisible) {
+      channel.invokeMethod('showOverlay').then((_) => checkOverlay()).catchError((_) {});
+    }
+    _schedule247Timer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _checkSchedule247Tick(),
+    );
+    // Check immediately if any selected profile is already due.
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted && scheduler.autoScheduleEnabled) _checkSchedule247Tick();
+    });
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _checkSchedule247Tick() async {
+    if (!mounted || !scheduler.autoScheduleEnabled) return;
+    if (_autoBusy) return;
+    if (!accessibilityEnabled) {
+      await checkAccessibility();
+      if (!accessibilityEnabled) return;
+    }
+    final dueProfiles = <AccountProfile>[];
+    for (final p in profiles) {
+      if (!p.selected) continue;
+      final resolved = _resolveProfilePreset(p);
+      if (resolved.preset.enabledTasks.isEmpty) continue;
+      if (scheduler.isDueForCycle(p, runsPerDay: resolved.preset.runsPerDay) ||
+          scheduler.isGoldenHourBossDue(p, tasks: resolved.preset.tasks)) {
+        dueProfiles.add(p);
+      }
+    }
+    if (dueProfiles.isNotEmpty) {
+      await _startAuto(overrideProfiles: dueProfiles);
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  String _nextScheduleCountdownLabel() {
+    DateTime? earliest;
+    for (final p in profiles.where((e) => e.selected)) {
+      final resolved = _resolveProfilePreset(p);
+      final nextAt = scheduler.nextCycleAtFor(
+        p,
+        runsPerDay: resolved.preset.runsPerDay,
+      );
+      if (nextAt != null && (earliest == null || nextAt.isBefore(earliest))) {
+        earliest = nextAt;
+      }
+    }
+    if (earliest == null) return 'Chưa chọn hồ sơ nào';
+    final diff = earliest.difference(DateTime.now());
+    if (diff.inSeconds <= 30) return 'Sắp chạy ngay...';
+    final mins = (diff.inSeconds + 59) ~/ 60;
+    if (mins < 60) return 'Lượt tiếp theo sau $mins phút';
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    return m == 0
+        ? 'Lượt tiếp theo sau $h giờ'
+        : 'Lượt tiếp theo sau ${h}g ${m}p';
   }
 
   Future<void> _loadPresets() async {
@@ -194,6 +241,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   ProfileTaskPreset _currentGlobalDefaultPreset() => ProfileTaskPreset(
         tasks: Map<String, bool>.from(tasks),
+        runsPerDay: scheduler.globalRunsPerDay,
         thaoPhatLimit:
             (int.tryParse(_attemptInputs['Thảo phạt']?.text.trim() ?? '') ?? 10)
                 .clamp(1, 999),
@@ -205,6 +253,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         sitPhuConfig: _sitPhuConfig,
         sitInstitutesConfig: _sitInstitutesConfig,
         nhatKyConfig: _nhatKyConfig,
+        extendedConfig: scheduler.extendedConfig,
       );
 
   ResolvedProfilePreset _resolveProfilePreset(AccountProfile profile) =>
@@ -694,24 +743,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _syncOverlayStatus();
       return;
     }
-    const supported = {
-      'Phủ trạch',
-      'Binh khố',
-      'Hoàng cung',
-      'Lưu đày',
-      'Nhà lao',
-      'Thăm hỏi',
-      'Tàng Kinh Các',
-      'Thư viện',
-      'Thảo phạt',
-      'Thông thương',
-      'Bảng xếp hạng',
-      'Hòm thư',
-      'Trưng thu quan phủ',
-      'Tự ngồi phủ',
-      'Tự ngồi quan/thư/thương',
-      'Nhất kỵ đương thiên',
-    };
+    final supported = ProfileTaskPreset.allSupportedTasks.toSet();
 
     // Resolve each profile's exact 3-tier preset (Account > Group > Default).
     final runPlan = <({AccountProfile profile, ResolvedProfilePreset resolved})>[];
@@ -747,6 +779,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final savedSitPhu = _sitPhuConfig;
     final savedSitInst = _sitInstitutesConfig;
     final savedNhatKy = _nhatKyConfig;
+    final savedExt = scheduler.extendedConfig;
     try {
       await checkScreenCapturePermission();
       if (needsScreenCapturePermission) {
@@ -783,6 +816,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         scheduler.sitPhuConfig = preset.sitPhuConfig;
         scheduler.sitInstitutesConfig = preset.sitInstitutesConfig;
         scheduler.nhatKyConfig = preset.nhatKyConfig;
+        scheduler.extendedConfig = preset.extendedConfig;
         await scheduler.run(
           profiles: [profile],
           tasks: preset.enabledTasks,
@@ -909,6 +943,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   config: scheduler.nhatKyConfig,
                   tapGameBack: gameEngine.tapGameBack,
                 ),
+              'Ngân hiệu' => gameEngine.runBankExchange(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Liên minh' => gameEngine.runAlliance(
+                  config: scheduler.extendedConfig.alliance,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Nha môn' => gameEngine.runYamen(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Diễn võ' => gameEngine.runArena(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Mỏ tài nguyên' => gameEngine.runResourceMines(
+                  zones: scheduler.extendedConfig.mineZones,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Boss Mông Cổ (12h-14h)' => () async {
+                  final res = await gameEngine.runGoldenHourBoss(
+                    isEveningBoss: false,
+                    retainerLimit: scheduler.extendedConfig.bossRetainerLimit,
+                    tapGameBack: gameEngine.tapGameBack,
+                  );
+                  if (res.outcome == TaskOutcome.completed) {
+                    await scheduler.recordGoldenBossDone(profile, 'mongco');
+                  }
+                  return res;
+                }(),
+              'Boss Cát Nhĩ Đan (20h-21h)' => () async {
+                  final res = await gameEngine.runGoldenHourBoss(
+                    isEveningBoss: true,
+                    retainerLimit: scheduler.extendedConfig.bossRetainerLimit,
+                    tapGameBack: gameEngine.tapGameBack,
+                  );
+                  if (res.outcome == TaskOutcome.completed) {
+                    await scheduler.recordGoldenBossDone(profile, 'catnhidan');
+                  }
+                  return res;
+                }(),
               _ => throw StateError('Unsupported task: $task'),
             };
           } on Object catch (error) {
@@ -941,6 +1014,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         },
         );
         allSkippedReasons.addAll(scheduler.skippedReasons);
+        if (!gameEngine.cancelled) {
+          await scheduler.recordCycleCompleted(profile);
+        }
       }
       if (mounted && allSkippedReasons.isNotEmpty) {
         final detail = gameEngine.loginIssue?.trim();
@@ -976,6 +1052,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       scheduler.sitPhuConfig = savedSitPhu;
       scheduler.sitInstitutesConfig = savedSitInst;
       scheduler.nhatKyConfig = savedNhatKy;
+      scheduler.extendedConfig = savedExt;
       if (mounted) setState(() => _autoBusy = false);
       _syncOverlayStatus();
       // Push newly recorded run logs to TLQLG Cloud Server if paired.
@@ -1553,7 +1630,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ),
                           ),
                           child: Text(
-                            '${resolved.sourceLabel} · ${resolved.preset.enabledTasks.length} mục',
+                            '${resolved.sourceLabel} · ${resolved.preset.enabledTasks.length} mục · ${scheduler.runsTodayFor(p)}/${resolved.preset.runsPerDay} lượt (${resolved.preset.intervalMinutes}p)',
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
@@ -2156,6 +2233,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     _accessibilityRetryTimer?.cancel();
     _cloudPollTimer?.cancel();
+    _schedule247Timer?.cancel();
     cloudConfigRevision.removeListener(_onCloudConfigChanged);
     channel.setMethodCallHandler(null);
     gameEngine.stop();
@@ -2835,6 +2913,57 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         ),
         const SizedBox(height: 12),
+        if (scheduler.autoScheduleEnabled)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            color: const Color(0xFF102420),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.schedule,
+                    color: Color(0xFF10B981),
+                    size: 22,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Lịch 24/7 ĐANG BẬT · ${scheduler.globalRunsPerDay} lượt/ngày (mỗi ${AutoScheduler.intervalMinutesForRuns(scheduler.globalRunsPerDay)} phút)',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF10B981),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _autoBusy
+                              ? 'Đang chạy lượt tự động...'
+                              : _nextScheduleCountdownLabel(),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFFCBD5E1),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      scheduler.autoScheduleEnabled = false;
+                      await scheduler.save();
+                      _syncSchedule247Timer();
+                    },
+                    child: const Text('Tắt'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         _buildSeatSearchCard(),
         const SizedBox(height: 16),
         buildProfiles(),
