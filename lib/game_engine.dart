@@ -250,6 +250,8 @@ class GameEngine {
         _hasLabels(items, ['Thông tin tài khoản', 'Đổi server']) ||
         _hasLabels(items, ['Thông tin người chơi', 'Cài đặt']) ||
         _hasLabels(items, ['Về Phủ', 'Kinh Thành']) ||
+        _hasLabels(items, ['Thư tín']) ||
+        _hasLabels(items, ['Nội dung thư']) ||
         _isEstateHome(items),
         timeout: const Duration(seconds: 28));
     debugPrint('[TLQLG] openAccountMenu initial items=${screen.length}');
@@ -282,6 +284,29 @@ class GameEngine {
             isLoginSurface(items),
         timeout: const Duration(seconds: 6),
       );
+    }
+    if (_hasLabels(screen, ['Thư tín']) || _hasLabels(screen, ['Nội dung thư'])) {
+      for (var closeTry = 0; closeTry < 2 && !cancelled; closeTry++) {
+        final h = screen.where((i) {
+          final t = foldVietnamese(i.text);
+          return t == 'thu tin' || t == 'noi dung thu';
+        }).firstOrNull;
+        if (h == null) break;
+        final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
+        final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+        final width = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (maxR > 480 ? maxR : 720.0);
+        await gameGesture(width * 0.90, h.y);
+        screen = await _waitForScreen(
+          (items) =>
+              _isEstateHome(items) ||
+              _hasLabels(items, ['Thư tín']) ||
+              _hasLabels(items, ['Về Phủ', 'Kinh Thành']),
+          timeout: const Duration(seconds: 4),
+        );
+        if (_isEstateHome(screen)) break;
+      }
     }
     if (_hasLabels(screen, ['Về Phủ', 'Kinh Thành']) && !_isEstateHome(screen)) {
       if (await tapRecognizedText(screen, 'Về Phủ')) {
@@ -842,6 +867,11 @@ class GameEngine {
         _isSessionReconnectDialog(screen) ||
         _isNetworkRetryDialog(screen) ||
         _hasLabels(screen, ['Về Phủ']) ||
+        _hasLabels(screen, ['Thư tín']) ||
+        _hasLabels(screen, ['Nội dung thư']) ||
+        _hasLabels(screen, ['Thông tin người chơi']) ||
+        _hasLabels(screen, ['Thông tin tài khoản']) ||
+        _hasLabels(screen, ['Chọn Môn Khách']) ||
         screen.any((item) =>
             matchesText(item.text, 'nội các') ||
             matchesText(item.text, 'triều hội') ||
@@ -2688,15 +2718,36 @@ class GameEngine {
     final emptyCountPattern = RegExp(r'^thu hien tai\s*:\s*0\s*/');
 
     Future<bool> closeModal(List<GameText> modal) async {
-      if (closeDialog != null && await closeDialog()) return true;
       final headers = modal.where((i) {
         final t = foldVietnamese(i.text);
         return t == 'thu tin' || t == 'noi dung thu';
       }).toList();
-      if (headers.length == 1) {
-        final h = headers.single;
-        final x = h.right + (h.x - h.left) * 1.15;
-        if (await gameGesture(x, h.y)) return true;
+      final wasDetail = isMailDetail(modal);
+      bool modalClosed(List<GameText> items) =>
+          wasDetail ? !isMailDetail(items) : !_hasLabels(items, ['Thư tín']);
+
+      if (closeDialog != null && await closeDialog()) {
+        final after = await _waitForScreen(
+          modalClosed,
+          timeout: const Duration(milliseconds: 1600),
+        );
+        if (after.isNotEmpty) return true;
+      }
+      if (headers.isNotEmpty) {
+        final h = headers.first;
+        final exit = _resolveLabelMatches(modal, 'Xuất Phủ').firstOrNull?.item;
+        final maxR = modal.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+        final width = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (maxR > 480 ? maxR : 720.0);
+        // Verified red X position on Thư tín & Nội dung thư headers is at 90% screen width.
+        if (await gameGesture(width * 0.90, h.y)) {
+          final after = await _waitForScreen(
+            modalClosed,
+            timeout: const Duration(milliseconds: 2200),
+          );
+          if (after.isNotEmpty) return true;
+        }
       }
       return tapGameBack();
     }
@@ -2756,8 +2807,9 @@ class GameEngine {
           if (item.y <= headerY) return false;
           if (!(t.startsWith('[') || t.contains('thong bao'))) return false;
           if (t.contains('thu tin')) return false;
+          // "Đã xem" / "Đã lĩnh" sits on the same row or just below the mail title (never above it).
           final alreadyRead = readStamps.any(
-            (stamp) => (stamp.y - item.y).abs() <= 110,
+            (stamp) => stamp.y >= item.y - 20 && stamp.y <= item.y + 100,
           );
           if (alreadyRead) return false;
           final key = '$t@${(item.y / 45).round()}';
@@ -5150,6 +5202,22 @@ class GameEngine {
           _isAccountForm(screen) ||
           _isSavedAccountList(screen)) {
         return false;
+      }
+      if (_hasLabels(screen, ['Thư tín']) || _hasLabels(screen, ['Nội dung thư'])) {
+        final h = screen.where((i) {
+          final t = foldVietnamese(i.text);
+          return t == 'thu tin' || t == 'noi dung thu';
+        }).firstOrNull;
+        if (h != null) {
+          final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
+          final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+          final width = exit != null && exit.right > 0
+              ? exit.right * 1.02
+              : (maxR > 480 ? maxR : 720.0);
+          await gameGesture(width * 0.90, h.y);
+          await Future<void>.delayed(const Duration(milliseconds: 550));
+          continue;
+        }
       }
       if (_hasLabels(screen, ['Về Phủ'])) {
         await tapRecognizedText(screen, 'Về Phủ');

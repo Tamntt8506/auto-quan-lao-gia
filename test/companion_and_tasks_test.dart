@@ -3519,4 +3519,86 @@ void main() {
     expect(taps.any((t) => (t.x - 245).abs() < 5), isTrue);
     expect(taps.any((t) => t.x > 300 && t.x < 420), isTrue);
   });
+
+  test('v1.0.77: collectDailyMail claims row directly below Đã xem and closes Thư tín via 90% X', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var state = 'estate';
+    var claimed = false;
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 120}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        if (state == 'estate') {
+          return [
+            label('Xuất Phủ', 665, 136, w: 100),
+            label('Phủ Trạch', 220, 1560),
+            label('Hòm Thư', 62, 1175),
+          ];
+        }
+        if (state == 'detail') {
+          return [
+            label('Xuất Phủ', 665, 136, w: 100),
+            label('Phủ Trạch', 220, 1560),
+            label('Nội dung thư', 360, 408),
+            label('Nhận', 360, 1215),
+          ];
+        }
+        // Real layout: Xuất Phủ + Phủ Trạch stay visible behind dimmed Thư tín modal!
+        // Row 1 Đã xem (y=635) is only 100px above Row 2 title (y=735) — must NOT hide Row 2!
+        return [
+          label('Xuất Phủ', 665, 136, w: 100),
+          label('Phủ Trạch', 220, 1560),
+          label('Thư tín', 360, 408),
+          label('Thư hiện tại: ${claimed ? 0 : 1}/5', 360, 468),
+          label('[Thông báo toàn Server]THÔNG BÁO C...', 400, 560, w: 320),
+          label('Đã xem', 595, 635),
+          label('[Thông báo toàn Server]THÔNG BÁO B...', 400, 735, w: 320),
+          if (claimed) label('Đã xem', 595, 810),
+        ];
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final x = (args['x'] as num).toDouble();
+        final y = (args['y'] as num).toDouble();
+        taps.add((x: x, y: y));
+        if (state == 'estate') {
+          state = 'list';
+        } else if (state == 'list') {
+          if (x > 600 && (y - 408).abs() < 30) {
+            state = 'estate';
+          } else if ((y - 735).abs() < 40) {
+            state = 'detail';
+          }
+        } else if (state == 'detail') {
+          if (y > 1100) {
+            claimed = true;
+            state = 'list';
+          } else if (x > 600 && (y - 408).abs() < 30) {
+            state = 'list';
+          }
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().collectDailyMail(
+      tapGameBack: () async => false,
+      closeDialog: () async => false,
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+    expect(claimed, isTrue);
+    // Verify it closed Thư tín via the real red X (~650, 408), NOT 467!
+    expect(taps.last.x, greaterThan(600));
+    expect(taps.last.y, closeTo(408, 10));
+  });
 }
