@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -15,6 +16,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -37,6 +40,43 @@ class AutoAccessibilityService : AccessibilityService() {
     private var lastScreenshotAtMs: Long = 0L
     private var screenshotInFlight = false
     private val screenshotWaiters = mutableListOf<(Bitmap?, String?) -> Unit>()
+    private var keepAwakeView: View? = null
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        mainHandler.post {
+            val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return@post
+            if (enabled) {
+                if (keepAwakeView != null) return@post
+                try {
+                    val v = View(this)
+                    val lp = WindowManager.LayoutParams(
+                        1,
+                        1,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        x = 0
+                        y = 0
+                    }
+                    wm.addView(v, lp)
+                    keepAwakeView = v
+                } catch (_: Exception) {
+                }
+            } else {
+                keepAwakeView?.let { v ->
+                    try {
+                        wm.removeViewImmediate(v)
+                    } catch (_: Exception) {
+                    }
+                }
+                keepAwakeView = null
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -82,6 +122,13 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun cleanupServiceState() {
         mainHandler.removeCallbacksAndMessages(null)
+        keepAwakeView?.let { v ->
+            try {
+                (getSystemService(WINDOW_SERVICE) as? WindowManager)?.removeViewImmediate(v)
+            } catch (_: Exception) {
+            }
+        }
+        keepAwakeView = null
         foregroundPackage = null
         textRecognizer?.close()
         textRecognizer = null

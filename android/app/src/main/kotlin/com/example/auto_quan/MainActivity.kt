@@ -440,6 +440,7 @@ class MainActivity : FlutterActivity() {
                     val status = call.argument<String>("status") ?: "Sẵn sàng"
                     val running = call.argument<Boolean>("running") ?: false
                     FloatingOverlayService.updateStatus(status, running)
+                    AutoAccessibilityService.instance?.setKeepScreenOn(running)
                     result.success(true)
                 }
 

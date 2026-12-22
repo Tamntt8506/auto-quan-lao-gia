@@ -6187,11 +6187,11 @@ class GameEngine {
       count++;
     }
 
-    for (var back = 0; back < (enteredSubBanner ? 2 : 1) && !cancelled; back++) {
+    for (var back = 0; back < (enteredSubBanner ? 4 : 3) && !cancelled; back++) {
       final cur = await safeScan();
       if (_isEstateHome(cur)) break;
       await tapGameBack();
-      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
     }
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
@@ -6259,14 +6259,36 @@ class GameEngine {
           await Future<void>.delayed(const Duration(milliseconds: 450));
           continue;
         }
-        final claim = screen.where((item) {
-          final f = foldVietnamese(item.text);
-          return f == 'nhan' ||
-              f == 'nhan nhanh' ||
-              f == 'nhan tat ca' ||
-              f == 'nhan thuong' ||
-              f == 'mo ruong';
+        // First prefer stacked 2-line "Nhận" + "nhanh" button at bottom-left on Thường Ngày.
+        GameText? claim;
+        final stackedQuick = screen.where((item) {
+          if (foldVietnamese(item.text) != 'nhan') return false;
+          return screen.any((below) =>
+              foldVietnamese(below.text) == 'nhanh' &&
+              below.y > item.y &&
+              below.y - item.y <= 75 &&
+              (below.x - item.x).abs() <= 60);
         }).firstOrNull;
+        claim = stackedQuick ??
+            screen.where((item) {
+              final f = foldVietnamese(item.text);
+              if (f == 'nhan') {
+                // Skip quest title "Nhận / thẻ tháng" on the left text column.
+                final isMonthlyCardLabel = screen.any((below) {
+                  final bf = foldVietnamese(below.text);
+                  return (bf.contains('the thang') || bf.contains('the nam')) &&
+                      below.y > item.y &&
+                      below.y - item.y <= 80 &&
+                      (below.x - item.x).abs() <= 90;
+                });
+                if (isMonthlyCardLabel) return false;
+                return true;
+              }
+              return f == 'nhan nhanh' ||
+                  f == 'nhan tat ca' ||
+                  f == 'nhan thuong' ||
+                  f == 'mo ruong';
+            }).firstOrNull;
         if (claim == null) break;
         if (!await gameGesture(claim.x, claim.y)) break;
         await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -6274,12 +6296,14 @@ class GameEngine {
         if (await _cancelSpendDialogIfPresent(after)) break;
         await _dismissGenericReward(after);
         count++;
+        if (stackedQuick != null) break;
       }
 
-      final beforeBack = await safeScan();
-      if (!_isEstateHome(beforeBack)) {
+      for (var back = 0; back < 3 && !cancelled; back++) {
+        final beforeBack = await safeScan();
+        if (_isEstateHome(beforeBack)) break;
         await tapGameBack();
-        await Future<void>.delayed(const Duration(milliseconds: 650));
+        await Future<void>.delayed(const Duration(milliseconds: 700));
       }
       home = await safeScan();
     }
