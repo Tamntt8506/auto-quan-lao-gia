@@ -402,10 +402,19 @@ class MainActivity : FlutterActivity() {
                             action = FloatingOverlayService.ACTION_SHOW
                         }
                         try {
-                            startService(intent)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
                             result.success(true)
                         } catch (_: Exception) {
-                            result.success(false)
+                            try {
+                                startService(intent)
+                                result.success(true)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
                         }
                     }
                 }

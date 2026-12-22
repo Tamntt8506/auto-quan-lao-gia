@@ -239,9 +239,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final rawAccs = (cmd.payload['accounts'] as List?) ?? const [];
       if (rawAccs.isEmpty) return;
       _activeCloudCommandId = cmd.id;
-      final targetKeys = <String>{};
-      Map<String, dynamic>? firstConfig;
-      List<String>? firstTasks;
 
       for (final raw in rawAccs) {
         if (raw is! Map) continue;
@@ -256,16 +253,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           selected: true,
         );
         final k = scheduler.key(prof);
-        targetKeys.add(k);
         if (m['accountId'] is String && (m['accountId'] as String).isNotEmpty) {
           _cloudAccountIdsByKey[k] = m['accountId'] as String;
-        }
-        firstConfig ??= m['config'] is Map
-            ? Map<String, dynamic>.from(m['config'] as Map)
-            : null;
-        if (firstTasks == null && m['flutterTasks'] is List) {
-          firstTasks =
-              (m['flutterTasks'] as List).map((e) => e.toString()).toList();
         }
         final existingIdx = profiles.indexWhere((p) => scheduler.key(p) == k);
         if (existingIdx >= 0) {
@@ -273,27 +262,44 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         } else {
           profiles.add(prof);
         }
-      }
 
-      // Select only accounts included in this cloud dispatch batch.
-      for (var i = 0; i < profiles.length; i++) {
-        final shouldRun = targetKeys.contains(scheduler.key(profiles[i]));
-        profiles[i] = profiles[i].copyWith(selected: shouldRun);
-      }
-      if (firstTasks != null && firstTasks.isNotEmpty) {
-        final taskSet = firstTasks.toSet();
-        for (final k in tasks.keys) {
-          tasks[k] = taskSet.contains(k);
+        // Select ONLY this account so its individual 3-tier config & task list run accurately.
+        for (var i = 0; i < profiles.length; i++) {
+          profiles[i] = profiles[i].copyWith(
+            selected: scheduler.key(profiles[i]) == k,
+          );
         }
-        await _saveSelectedTasks();
+
+        if (m['flutterTasks'] is List) {
+          final taskSet =
+              (m['flutterTasks'] as List).map((e) => e.toString()).toSet();
+          if (taskSet.isNotEmpty) {
+            for (final tk in tasks.keys) {
+              tasks[tk] = taskSet.contains(tk);
+            }
+            await _saveSelectedTasks();
+          }
+        }
+
+        if (m['config'] is Map) {
+          final cfg = Map<String, dynamic>.from(m['config'] as Map);
+          CloudRunnerBridge.applyConfigToScheduler(cfg, scheduler);
+          final tpStages = (cfg['thaoPhatStages'] as num?)?.toInt();
+          if (tpStages != null && tpStages >= 1) {
+            _attemptInputs['Thảo phạt']?.text = tpStages.toString();
+          }
+          final ttStages = (cfg['thongThuongStages'] as num?)?.toInt();
+          if (ttStages != null && ttStages >= 1) {
+            _attemptInputs['Thông thương']?.text = ttStages.toString();
+          }
+          await scheduler.save();
+        }
+
+        await saveProfiles();
+        if (mounted) setState(() {});
+        await _startAuto();
+        if (gameEngine.cancelled) break;
       }
-      if (firstConfig != null) {
-        CloudRunnerBridge.applyConfigToScheduler(firstConfig, scheduler);
-        await scheduler.save();
-      }
-      await saveProfiles();
-      if (mounted) setState(() {});
-      await _startAuto();
     }
   }
 
@@ -1685,7 +1691,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _attemptPreferences = preferences;
       for (final entry in _attemptInputs.entries) {
         final value = preferences.getInt('attempt_limit:${entry.key}');
-        if (value != null) entry.value.text = value.toString();
+        entry.value.text = (value != null && value >= 1 ? value : 10).toString();
       }
     });
   }

@@ -145,22 +145,35 @@ class _AutoModeShellState extends State<AutoModeShell> {
           : 'Đã xóa cấu hình Cloud (chạy chế độ trực tiếp).';
     });
     if (!testNow || !next.isConfigured) return;
+    if (next.isLoopbackUrl) {
+      setState(() {
+        _cloudTesting = false;
+        _cloudStatusMessage =
+            '✕ Trên điện thoại không dùng localhost được — hãy nhập IP LAN máy tính (VD: http://192.168.1.x:8787) hoặc IP VPS!';
+      });
+      return;
+    }
     try {
+      bool a11y = false;
+      try {
+        a11y = await _channel.invokeMethod<bool>('isAccessibilityEnabled') ?? false;
+      } catch (_) {}
       final bridge = CloudRunnerBridge(next);
       final ok = await bridge.sendHeartbeat(
         status: 'Đã kết nối',
-        accessibilityEnabled: false,
+        accessibilityEnabled: a11y,
       );
       if (!mounted) return;
       setState(() {
         _cloudStatusMessage = ok
             ? '✓ Kết nối thành công tới ${next.normalizedBaseUrl}!'
-            : '✕ Máy chủ từ chối kết nối.';
+            : '✕ Máy chủ từ chối kết nối (kiểm tra lại Runner Token).';
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _cloudStatusMessage = '✕ Không kết nối được: $e';
+        _cloudStatusMessage =
+            '✕ Không kết nối được ($e). Kiểm tra cùng mạng Wi-Fi, IP máy chủ và Tường lửa cổng 8787.';
       });
     } finally {
       if (mounted) setState(() => _cloudTesting = false);

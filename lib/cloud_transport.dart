@@ -30,10 +30,20 @@ class CloudConnectionConfig {
 
   String get normalizedBaseUrl {
     var url = serverUrl.trim();
+    if (url.isNotEmpty &&
+        !url.startsWith('http://') &&
+        !url.startsWith('https://')) {
+      url = 'http://$url';
+    }
     while (url.endsWith('/')) {
       url = url.substring(0, url.length - 1);
     }
     return url;
+  }
+
+  bool get isLoopbackUrl {
+    final host = Uri.tryParse(normalizedBaseUrl)?.host.toLowerCase() ?? '';
+    return host == 'localhost' || host == '127.0.0.1' || host == '::1';
   }
 
   bool get isConfigured =>
@@ -335,23 +345,16 @@ class CloudRunnerBridge {
     String? commandId,
   }) async {
     if (!isReady) return;
-    final steps = entry.steps.map((s) {
-      final mappedOutcome = switch (s.outcome) {
-        'completed' => 'done',
-        'noFreeAttempts' => 'skipped',
-        'duplicateLogin' => 'duplicateLogin',
-        _ => 'error',
-      };
-      final detailParts = <String>[
-        if (s.confirmedAttempts > 0) '${s.confirmedAttempts} lượt',
-        if (s.note.isNotEmpty) s.note,
-      ];
-      return {
-        'task': s.task,
-        'outcome': mappedOutcome,
-        'detail': detailParts.join(' · '),
-      };
-    }).toList();
+    final steps = entry.steps
+        .map(
+          (s) => {
+            'task': s.task,
+            'outcome': s.outcome,
+            'confirmedAttempts': s.confirmedAttempts,
+            'note': s.note,
+          },
+        )
+        .toList();
 
     await _cloudHttpJson(
       baseUrl: config.normalizedBaseUrl,

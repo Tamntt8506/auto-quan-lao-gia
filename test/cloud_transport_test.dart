@@ -12,12 +12,13 @@ void main() {
 
   test('CloudConnectionConfig saves, normalizes URL, and loads cleanly', () async {
     const cfg = CloudConnectionConfig(
-      serverUrl: 'http://127.0.0.1:8787///',
+      serverUrl: '127.0.0.1:8787///',
       runnerToken: 'tlqlg_run_abc123',
       deviceName: 'LDCloud S552',
       autoConnect: true,
     );
     expect(cfg.normalizedBaseUrl, 'http://127.0.0.1:8787');
+    expect(cfg.isLoopbackUrl, isTrue);
     expect(cfg.isConfigured, isTrue);
 
     await cfg.save();
@@ -180,8 +181,9 @@ void main() {
       expect(pushedLog?['accountId'], 'acc_1');
       expect(pushedLog?['commandId'], 'cmd_01');
       final steps = (pushedLog?['steps'] as List).cast<Map<String, dynamic>>();
-      expect(steps[0]['outcome'], 'done');
-      expect(steps[1]['outcome'], 'skipped');
+      expect(steps[0]['outcome'], 'completed');
+      expect(steps[0]['confirmedAttempts'], 3);
+      expect(steps[1]['outcome'], 'noFreeAttempts');
       expect(steps[2]['outcome'], 'duplicateLogin');
 
       await bridge.pushSeatSearchResult(
