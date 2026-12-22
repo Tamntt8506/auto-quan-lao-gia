@@ -439,7 +439,7 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                                 for (final lv in PhuEstateLevel.values)
                                   DropdownMenuItem(
                                     value: lv,
-                                    child: Text(lv.label),
+                                    child: Text('${lv.level}'),
                                   ),
                               ],
                               onChanged: (lv) {
@@ -503,9 +503,7 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                                                             DropdownMenuItem(
                                                               value: lv,
                                                               child: Text(
-                                                                lv.labelFor(branch),
-                                                                overflow: TextOverflow
-                                                                    .ellipsis,
+                                                                '${lv.level}',
                                                               ),
                                                             ),
                                                         ],
@@ -543,7 +541,7 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                                                           for (var k = 1; k <= 5; k++)
                                                             DropdownMenuItem(
                                                               value: k,
-                                                              child: Text('$k MK'),
+                                                              child: Text('$k'),
                                                             ),
                                                         ],
                                                         onChanged: (k) {

@@ -1813,7 +1813,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             for (final lv in InstituteLevel.values)
                               DropdownMenuItem(
                                 value: lv,
-                                child: Text(lv.labelFor(branch)),
+                                child: Text('${lv.level}'),
                               ),
                           ],
                           onChanged: (value) {
