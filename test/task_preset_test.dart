@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:auto_quan/account_profile.dart';
 import 'package:auto_quan/auto_scheduler.dart';
+import 'package:auto_quan/game_engine.dart';
 import 'package:auto_quan/main.dart';
 import 'package:auto_quan/task_preset.dart';
 import 'package:flutter/material.dart';
@@ -206,5 +207,58 @@ void main() {
       sched.isGoldenHourBossDue(prof, tasks: bossTasks, utcNow: mongCoUtc),
       isFalse,
     );
+  });
+
+  test('GameEngine matches vertically stacked Kinh Thành wooden plaques with zero swipes', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var swipes = 0;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 35,
+      'right': x + 35,
+      'top': y - 14,
+      'bottom': y + 14,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          // Kinh Thành screen where "Ngân Hiệu" is split vertically into 2 separate OCR lines
+          0 => [
+            label('Về Phủ', 650, 95),
+            label('Kinh Thành', 300, 1540),
+            label('Ngân', 410, 520),
+            label('Hiệu', 412, 560),
+          ],
+          1 => [label('Ngân Hiệu', 360, 110), label('Nhận nhanh', 360, 1200)],
+          2 => [label('Ngân Hiệu', 360, 110)],
+          3 => [label('Về Phủ', 650, 95), label('Kinh Thành', 300, 1540)],
+          _ => [label('Xuất Phủ', 650, 95), label('Phủ Trạch', 160, 1540)],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        if (args['endX'] != null && args['endX'] != args['x']) {
+          swipes++;
+        }
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(GameEngine.channel, null),
+    );
+
+    final res = await GameEngine().runBankExchange(
+      tapGameBack: () async {
+        step = 3;
+        return true;
+      },
+    );
+    expect(swipes, 0, reason: 'Should match vertical plaque immediately with 0 swipes');
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
   });
 }

@@ -25,6 +25,7 @@ class ProfileTaskPreset {
     'Thảo phạt',
     'Thông thương',
     'Bảng xếp hạng',
+    'Ghép thư miễn phí',
     'Liên minh',
     'Nha môn',
     'Diễn võ',
@@ -33,6 +34,9 @@ class ProfileTaskPreset {
     'Boss Cát Nhĩ Đan (20h-21h)',
     'Nhất kỵ đương thiên',
     'Hòm thư',
+    'Phúc lợi',
+    'NV Ngày & Thành tựu',
+    'Thưởng sự kiện',
   ];
 
   static const taskGroups = <({String title, List<String> items})>[
@@ -59,6 +63,7 @@ class ProfileTaskPreset {
         'Thảo phạt',
         'Thông thương',
         'Bảng xếp hạng',
+        'Ghép thư miễn phí',
       ],
     ),
     (
@@ -76,7 +81,15 @@ class ProfileTaskPreset {
         'Boss Mông Cổ (12h-14h)',
         'Boss Cát Nhĩ Đan (20h-21h)',
         'Nhất kỵ đương thiên',
+      ],
+    ),
+    (
+      title: '5. Thưởng & Phúc Lợi Cuối Vòng',
+      items: [
         'Hòm thư',
+        'Phúc lợi',
+        'NV Ngày & Thành tựu',
+        'Thưởng sự kiện',
       ],
     ),
   ];

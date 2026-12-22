@@ -90,7 +90,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     'Bảng xếp hạng': false,
     'Nhà lao': true,
     'Ngân hiệu': false,
+    'Ghép thư miễn phí': false,
     'Hòm thư': false,
+    'Phúc lợi': false,
+    'NV Ngày & Thành tựu': false,
+    'Thưởng sự kiện': false,
     'Trưng thu quan phủ': false,
     'Tự ngồi phủ': false,
     'Tự ngồi quan/thư/thương': false,
@@ -433,6 +437,64 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
     await saveProfiles();
     await TaskPresetStorage.saveGroupPresets(groupPresets);
+  }
+
+  Future<void> _copyGroupPresetDialog(String targetGroup) async {
+    final otherGroups = groups.where((g) => g != targetGroup).toList();
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('Sao chép cấu hình cho nhóm "$targetGroup"'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, '__default__'),
+            child: const ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.settings_backup_restore),
+              title: Text('Từ Nhiệm vụ mặc định hiện tại'),
+              subtitle: Text('Tạo bản sao riêng từ bảng nhiệm vụ mặc định'),
+            ),
+          ),
+          for (final g in otherGroups)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, g),
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.folder_copy,
+                  color: groupPresets.containsKey(g)
+                      ? const Color(0xFF10B981)
+                      : null,
+                ),
+                title: Text('Từ nhóm "$g"'),
+                subtitle: Text(
+                  groupPresets.containsKey(g)
+                      ? 'Cấu hình riêng (${groupPresets[g]!.enabledTasks.length} mục · ${groupPresets[g]!.runsPerDay} lượt/ngày)'
+                      : 'Đang dùng cấu hình Mặc định',
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    final src = choice == '__default__'
+        ? _currentGlobalDefaultPreset()
+        : (groupPresets[choice] ?? _currentGlobalDefaultPreset());
+    setState(() {
+      groupPresets[targetGroup] = src.copyWith();
+    });
+    await TaskPresetStorage.saveGroupPresets(groupPresets);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Đã sao chép cấu hình vào nhóm "$targetGroup" (${src.enabledTasks.length} mục). Bạn có thể bấm Cài nhiệm vụ nhóm để tinh chỉnh thêm!',
+        ),
+      ),
+    );
   }
 
   Future<void> _runGroupNow(String groupName) async {
@@ -982,6 +1044,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   }
                   return res;
                 }(),
+              'Phúc lợi' => gameEngine.runWelfareClaim(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'NV Ngày & Thành tựu' => gameEngine.runDailyQuestsAndAchievements(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Thưởng sự kiện' => gameEngine.runEventRewardsClaim(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Ghép thư miễn phí' => gameEngine.runFreeBagCraft(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
               _ => throw StateError('Unsupported task: $task'),
             };
           } on Object catch (error) {
@@ -1485,6 +1559,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             icon: const Icon(Icons.play_arrow, size: 16),
                             label: const Text('Chạy nhóm này'),
                             style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _copyGroupPresetDialog(gName),
+                            icon: const Icon(Icons.copy, size: 15),
+                            label: const Text('Sao chép cài đặt'),
+                            style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                             ),
                           ),

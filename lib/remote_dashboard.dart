@@ -65,6 +65,10 @@ class _AutoModeShellState extends State<AutoModeShell> {
     'Boss Mông Cổ (12h-14h)',
     'Boss Cát Nhĩ Đan (20h-21h)',
     'Nhất kỵ đương thiên',
+    'Phúc lợi',
+    'NV Ngày & Thành tựu',
+    'Thưởng sự kiện',
+    'Ghép thư miễn phí',
   ];
   List<AccountProfile> profiles = [];
   AutoScheduler? scheduler;

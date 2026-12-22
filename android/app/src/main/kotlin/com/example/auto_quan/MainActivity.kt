@@ -169,6 +169,11 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     } else {
                         service.gameGesture(x, y, endX, endY, durationMs, holdAtEnd) { completed ->
+                            val kind = if (x == endX && y == endY) "TAP" else "SWIPE"
+                            android.util.Log.i(
+                                "TLQLG_STEP",
+                                "$kind (${x.toInt()},${y.toInt()})->(${endX.toInt()},${endY.toInt()}) ok=$completed"
+                            )
                             replyOnce(result, replied) { it.success(completed) }
                         }
                     }
@@ -327,6 +332,11 @@ class MainActivity : FlutterActivity() {
                                         )
                                     }
                                 }
+                                val preview = detected.take(18).joinToString(" | ") { item ->
+                                    val b = item.bounds
+                                    "${item.text.trim()}@(${b?.centerX()},${b?.centerY()})"
+                                }
+                                android.util.Log.i("TLQLG_STEP", "SCAN(${detected.size}): $preview")
                                 replyOnce(result, replied) { it.success(mapped) }
                             }
                         }
