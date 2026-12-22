@@ -544,8 +544,12 @@ extension GameVision on GameEngine {
       );
 
   Future<bool> tapGameBack() async {
-    for (var attempt = 0; attempt < 3 && !cancelled; attempt++) {
-      if (await tapImage(
+    for (var attempt = 0; attempt < 2 && !cancelled; attempt++) {
+      final bytes = await capture();
+      final screen = bytes == null ? null : img.decodeImage(bytes);
+      if (screen == null || cancelled) return false;
+      if (await tapImageInScreen(
+        screen,
         'assets/game_vision/game_back.png',
         referenceScreenWidth: 720,
         searchRegion: const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
@@ -554,7 +558,8 @@ extension GameVision on GameEngine {
       )) {
         return true;
       }
-      if (await tapImage(
+      if (await tapImageInScreen(
+        screen,
         'assets/game_vision/prison_back.png',
         referenceScreenWidth: 720,
         searchRegion: const Rect.fromLTRB(0.82, 0.02, 1, 0.16),
@@ -563,8 +568,8 @@ extension GameVision on GameEngine {
       )) {
         return true;
       }
-      if (attempt < 2) {
-        await Future<void>.delayed(const Duration(milliseconds: 450));
+      if (attempt == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
       }
     }
     return false;

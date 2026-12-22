@@ -638,7 +638,7 @@ class GameEngine {
     if (caseRows.isNotEmpty) return caseRows;
     final canonTarget = _canonicalAccount(target);
     String stripBoxIconPrefix(String raw) =>
-        raw.trim().replaceFirst(RegExp(r'^[0-9&@oOsS•·|]+\s+'), '');
+        raw.trim().replaceFirst(RegExp(r'^[0-9&@oOsSbBqQgG•·|]+\s+'), '');
     final canonRows = items.where((item) {
       if (_canonicalAccount(item.text) == canonTarget) return true;
       if (!allowBoxClip) return false;
@@ -648,12 +648,16 @@ class GameEngine {
       final rawCanon = _canonicalAccount(item.text);
       if (rawCanon.length == canonTarget.length + 1 &&
           rawCanon.endsWith(canonTarget) &&
-          RegExp(r'^[28so]').hasMatch(rawCanon)) {
+          RegExp(r'^[28sobqg]').hasMatch(rawCanon)) {
         return true;
       }
       return false;
     }).toList();
     if (canonRows.isNotEmpty) return canonRows;
+    final atIdx = normTarget.indexOf('@');
+    final emailLocal = atIdx > 0 ? normTarget.substring(0, atIdx) : '';
+    final emailDomain = atIdx > 0 ? normTarget.substring(atIdx) : '';
+    final canonEmailLocal = _canonicalAccount(emailLocal);
     return items.where((item) {
       final raw = normalize(allowBoxClip ? stripBoxIconPrefix(item.text) : item.text);
       final hasEllipsis = raw.endsWith('...') || raw.endsWith('…');
@@ -661,8 +665,34 @@ class GameEngine {
       final prefix = raw.replaceFirst(RegExp(r'(?:\.\.\.|…)+$'), '').trim();
       final minLen = hasEllipsis ? 8 : 12;
       if (prefix.length < minLen) return false;
-      return normTarget.startsWith(prefix) ||
-          canonTarget.startsWith(_canonicalAccount(prefix));
+      if (normTarget.startsWith(prefix) ||
+          canonTarget.startsWith(_canonicalAccount(prefix))) {
+        return true;
+      }
+      // On FHD+ screens the login input box clips long emails right at '@' and
+      // ML Kit OCR often reads the trailing '@' as 'a', '@@', ' a', or 'q'
+      // (e.g. "& dangnga766729a" for "dangnga766729@gmail.com").
+      if (allowBoxClip && emailLocal.length >= 8) {
+        final compact = prefix.replaceAll(RegExp(r'\s+'), '');
+        final canonCompact = _canonicalAccount(compact);
+        if (compact.startsWith(emailLocal)) {
+          final rem = compact.substring(emailLocal.length);
+          if (rem.isEmpty ||
+              RegExp(r'^[@a0oq©®&\.]{1,2}$').hasMatch(rem) ||
+              emailDomain.startsWith(rem) ||
+              emailDomain.startsWith('@$rem')) {
+            return true;
+          }
+        } else if (canonCompact.startsWith(canonEmailLocal)) {
+          final rem = canonCompact.substring(canonEmailLocal.length);
+          if (rem.isEmpty ||
+              RegExp(r'^[@aoq©®&\.]{1,2}$').hasMatch(rem) ||
+              _canonicalAccount(emailDomain).startsWith(rem)) {
+            return true;
+          }
+        }
+      }
+      return false;
     }).toList();
   }
 
@@ -752,7 +782,9 @@ class GameEngine {
       return _uncertainOutcome;
     }
     loginIssue = 'Không chọn hoặc xác minh được server trước khi vào game.';
-    if (!await selectServerAndEnter(profile)) return _uncertainOutcome;
+    if (!await selectServerAndEnter(profile, tapGameBack: tapGameBack)) {
+      return _uncertainOutcome;
+    }
 
     loginIssue = 'Đã bấm Vào Game nhưng chưa nhận diện được giao diện Phủ trạch.';
     final home = await _waitForEstate(muteNotice: muteEstateNotice);
@@ -2775,8 +2807,8 @@ class GameEngine {
         final width = exit != null && exit.right > 0
             ? exit.right * 1.02
             : (maxR > 480 ? maxR : 720.0);
-        // Verified red X position on Thư tín & Nội dung thư headers is at 90% screen width.
-        if (await gameGesture(width * 0.90, h.y)) {
+        // Verified red X position on Thư tín & Nội dung thư headers is at ~91.5% screen width.
+        if (await gameGesture(width * 0.915, h.y)) {
           final after = await _waitForScreen(
             modalClosed,
             timeout: const Duration(milliseconds: 2200),
@@ -2861,20 +2893,30 @@ class GameEngine {
           timeout: const Duration(seconds: 5),
         );
         if (detail.isEmpty) break;
-        if (_hasLabels(detail, ['Nhận'])) {
-          if (await tapRecognizedText(detail, 'Nhận')) {
-            count++;
-            await Future<void>.delayed(const Duration(milliseconds: 500));
-            final post = await _waitForScreen(
-              (items) => isMailScreen(items) || isMailDetail(items),
-              timeout: const Duration(seconds: 5),
-            );
-            if (isMailDetail(post)) {
-              await closeModal(post);
-              screen = await _waitForScreen(isMailScreen);
-            } else if (post.isNotEmpty) {
-              screen = post;
-            }
+        final detailHeaderY = detail
+            .where((h) => matchesText(h.text, 'nội dung thư'))
+            .firstOrNull
+            ?.y ?? 0.0;
+        final claimButton = detail.where((item) {
+          if (item.y <= detailHeaderY) return false;
+          // Match standalone claim buttons only — never match "nhân" inside "[Thư cá nhân]" or "Đại Nhân".
+          return matchesText(item.text, 'nhận') ||
+              matchesText(item.text, 'nhận thưởng') ||
+              matchesText(item.text, 'lĩnh') ||
+              matchesText(item.text, 'lĩnh thưởng');
+        }).firstOrNull;
+        if (claimButton != null && await gameGesture(claimButton.x, claimButton.y)) {
+          count++;
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          final post = await _waitForScreen(
+            (items) => isMailScreen(items) || isMailDetail(items),
+            timeout: const Duration(seconds: 5),
+          );
+          if (isMailDetail(post)) {
+            await closeModal(post);
+            screen = await _waitForScreen(isMailScreen);
+          } else if (post.isNotEmpty) {
+            screen = post;
           }
         } else {
           skippedKeys.add(rowKey);
@@ -3327,10 +3369,16 @@ class GameEngine {
         // Sứ Tiết Quan Phủ stands right beside Trận Chí Tôn / Học Sĩ Đường on the left side.
         if (_hasLabels(items, ['Trận Chí Tôn']) ||
             _hasLabels(items, ['Học Sĩ Đường']) ||
-            items.any((i) =>
-                containsText(i.text, 'tran chi ton') ||
-                containsText(i.text, 'hoc si duong') ||
-                containsText(i.text, 'mat bao'))) {
+            items.any((i) {
+              final f = foldVietnamese(i.text);
+              return f.contains('tran chi ton') ||
+                  f.contains('tran ch') ||
+                  f.contains('xh toi') ||
+                  f.contains('tich diem') ||
+                  f.contains('chi nguyen') ||
+                  f.contains('hoc si duong') ||
+                  f.contains('mat bao');
+            })) {
           final maxR = items.map((e) => e.right).reduce((a, b) => a > b ? a : b);
           final maxY = items.map((e) => e.y).reduce((a, b) => a > b ? a : b);
           final w = maxR > 540 ? maxR * 1.04 : 720.0;
@@ -3348,10 +3396,19 @@ class GameEngine {
         final footer = screen
             .where((item) => matchesText(item.text, 'phủ trạch'))
             .lastOrNull;
-        final screenW = exit != null && exit.right > 0 ? exit.right * 1.02 : 720.0;
+        final maxR = screen.isNotEmpty
+            ? screen.map((e) => e.right).reduce((a, b) => a > b ? a : b)
+            : 720.0;
+        final maxY = screen.isNotEmpty
+            ? screen.map((e) => e.y).reduce((a, b) => a > b ? a : b)
+            : 1610.0;
+        final screenW = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (maxR > 540 ? maxR : 720.0);
+        // Pan through the open middle courtyard (below the 2 rows of top event icons).
         final panY = exit != null && footer != null
-            ? exit.y + (footer.y - exit.y) * 0.35
-            : 605.0;
+            ? exit.y + (footer.y - exit.y) * 0.48
+            : (maxY > 1200 ? maxY * 0.48 : 770.0);
       var prevPanSig = '';
       for (var i = 0; i < 3 && !cancelled; i++) {
         final curSig = screen
@@ -3385,13 +3442,31 @@ class GameEngine {
           (x: pt.x, y: pt.y + 70),
           (x: pt.x, y: pt.y - 50),
         ];
+        bool isSettlementPopup(List<GameText> items) => items.any((i) {
+              final f = foldVietnamese(i.text);
+              return f.contains('cu diem da hoan thanh') ||
+                  f.contains('tong tai nguyen nhan duoc');
+            });
         for (final cand in candidates) {
           if (cancelled || !await gameGesture(cand.x, cand.y)) continue;
           final opened = await _waitForScreen(
-            _isQuanPhuScreen,
+            (items) => _isQuanPhuScreen(items) || isSettlementPopup(items),
             timeout: const Duration(seconds: 4),
           );
-          if (opened.isNotEmpty) return opened;
+          if (opened.isEmpty) continue;
+          if (isSettlementPopup(opened)) {
+            // Dismiss stronghold settlement summary popup to enter Quan Phủ cleanly.
+            final b = _quanPhuBounds(opened);
+            await gameGesture(b.width * 0.50, b.height * 0.85);
+            await Future<void>.delayed(const Duration(milliseconds: 550));
+            final afterPopup = await _waitForScreen(
+              _isQuanPhuScreen,
+              timeout: const Duration(seconds: 4),
+            );
+            if (afterPopup.isNotEmpty) return afterPopup;
+            continue;
+          }
+          return opened;
         }
       }
       // Sứ Tiết Quan Phủ lives inside Phủ Trạch, not Kinh Thành; do not wander out of Phủ Trạch.
@@ -3453,14 +3528,32 @@ class GameEngine {
     final envoy = await _openQuanPhuEnvoy();
     if (envoy.isEmpty) return uncertain();
 
-    final infoBtns = envoy
-        .where((item) =>
-            matchesText(item.text, 'Thông tin cứ điểm') ||
-            containsText(item.text, 'thông tin cứ điểm') ||
-            containsText(item.text, 'cứ điểm'))
-        .toList();
-    if (infoBtns.isEmpty ||
-        !await gameGesture(infoBtns.first.x, infoBtns.first.y)) {
+    final infoBtns = envoy.where((item) {
+      final f = foldVietnamese(item.text);
+      return matchesText(item.text, 'Thông tin cứ điểm') ||
+          f.contains('thong tin cu diem') ||
+          f.contains('cu diem') ||
+          f.contains('cu dem') ||
+          f.contains('thong tin cu') ||
+          f.contains('thong tinuc');
+    }).toList();
+    ({double x, double y})? infoTap;
+    if (infoBtns.isNotEmpty) {
+      infoTap = (x: infoBtns.first.x, y: infoBtns.first.y);
+    } else {
+      // Bottom-left fallback beside Thương Viện when ML Kit garbles the 2-line icon label.
+      final tv = envoy
+          .where((i) =>
+              matchesText(i.text, 'Thương Viện') ||
+              containsText(i.text, 'thuong vie'))
+          .firstOrNull;
+      if (tv != null) {
+        final b = _quanPhuBounds(envoy);
+        infoTap = (x: b.width * 0.145, y: tv.y);
+      }
+    }
+    if (infoTap == null || !await gameGesture(infoTap.x, infoTap.y)) {
+      await _returnFromQuanPhu(tapGameBack);
       return uncertain();
     }
 
@@ -4920,11 +5013,23 @@ class GameEngine {
       // Refresh the swipe lane when OCR sees enough of the list. A partly
       // clipped frame can still confirm the list with a single timestamp.
       if (times.length >= 2 && times.last.y - times.first.y >= times.first.height) {
-        // When 3+ rows are visible, keep ~1 row of overlap to avoid skipping an entry.
-        final targetTop = times.length >= 3
-            ? times.first.y + (times.last.y - times.first.y) * 0.35
-            : times.first.y;
-        swipe = (x: times.first.x, top: targetTop, bottom: times.last.y);
+        if (times.length >= 3) {
+          // When 3+ rows are visible, keep ~1 row of overlap to avoid skipping an entry.
+          final targetTop =
+              times.first.y + (times.last.y - times.first.y) * 0.35;
+          swipe = (x: times.first.x, top: targetTop, bottom: times.last.y);
+        } else if (names.length >= 3) {
+          // When a 3rd row is visible below times.last (its timestamp clipped),
+          // advance ~1.65 rows while staying safely inside the dropdown viewport.
+          final span = times.last.y - times.first.y;
+          swipe = (
+            x: times.first.x,
+            top: (times.first.y - span * 0.20).clamp(0.0, times.first.y),
+            bottom: times.last.y + span * 0.45,
+          );
+        } else {
+          swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
+        }
       }
       if (swipe == null && times.length == 1) {
         final title = screen.where((item) =>
@@ -4965,18 +5070,21 @@ class GameEngine {
         swipe.bottom,
         endX: swipe.x,
         endY: swipe.top,
-        durationMs: 320,
+        durationMs: 220,
         holdAtEnd: true,
       )) {
         loginIssue = 'Không cuộn được danh sách tài khoản trong game.';
         return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 160));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     return false;
   }
 
-  Future<bool> selectServerAndEnter(AccountProfile profile) async {
+  Future<bool> selectServerAndEnter(
+    AccountProfile profile, {
+    Future<bool> Function()? tapGameBack,
+  }) async {
     final entryServerCode = RegExp(r'^vnm\s*[-–—]?\s*s\s*([0-9]+)(?:\s+doi\s*server)?$');
     final listServerCode = RegExp(r'\bvnm\s*[-–—]?\s*s\s*([0-9]+)\b');
     bool matchesEntryServer(GameText item) =>
@@ -4998,7 +5106,7 @@ class GameEngine {
           entryServerCode.hasMatch(foldVietnamese(item.text))).singleOrNull;
       final change = items.where((item) => onServerBar(item) &&
           item.x > enter.x &&
-          RegExp(r'^(?:doi|do)\s*s(?:erv|ev|vr)?er$')
+          RegExp(r'^(?:doi|do|da|d[aou]i?)\s*s(?:erv|ev|vr|e)?er$')
               .hasMatch(foldVietnamese(item.text))).singleOrNull;
       return server == null && change == null
           ? null
@@ -5007,10 +5115,39 @@ class GameEngine {
     bool isEntryNotice(List<GameText> items) =>
         _hasLabels(items, ['Thông Báo', 'Xác nhận']) &&
         !_hasLabels(items, ['Danh sách Server']);
+    bool isStuckOnPlayerInfo(List<GameText> items) =>
+        _hasLabels(items, ['Thông tin người chơi']) &&
+        !_isAccountForm(items) &&
+        !_isSavedAccountList(items) &&
+        !items.any((i) => containsText(i.text, 'đăng nhập thành công'));
     loginIssue = 'Chưa nhận diện được thanh server trên màn hình Vào Game.';
     var screen = await _waitForScreen(
-      (items) => entry(items) != null || isEntryNotice(items),
+      (items) =>
+          entry(items) != null ||
+          isEntryNotice(items) ||
+          isStuckOnPlayerInfo(items),
     );
+    if (isStuckOnPlayerInfo(screen) && !cancelled) {
+      // When account switch happened from inside Thông tin người chơi, closing it
+      // immediately drops to the Vào Game / Đổi Server screen.
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      var closed = false;
+      if (tapGameBack != null) {
+        closed = await tapGameBack();
+      }
+      if (!closed) {
+        final h = screen
+            .where((i) => matchesText(i.text, 'thông tin người chơi'))
+            .firstOrNull;
+        final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+        final width = maxR > 540 ? maxR * 1.02 : 720.0;
+        await gameGesture(width * 0.94, h?.y ?? 160.0);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      screen = await _waitForScreen(
+        (items) => entry(items) != null || isEntryNotice(items),
+      );
+    }
     for (var i = 0; i < 3 && isEntryNotice(screen) && !cancelled; i++) {
       await tapRecognizedText(screen, 'Xác nhận');
       await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -5211,6 +5348,7 @@ class GameEngine {
       }
     }
 
+    var lastExitSig = '';
     for (var attempt = 0; attempt < 5 && !cancelled; attempt++) {
       final screen = await tryScan();
       if (_isEstateHome(screen)) return true;
@@ -5238,21 +5376,41 @@ class GameEngine {
           _isSavedAccountList(screen)) {
         return false;
       }
-      if (_hasLabels(screen, ['Thư tín']) || _hasLabels(screen, ['Nội dung thư'])) {
-        final h = screen.where((i) {
-          final t = foldVietnamese(i.text);
-          return t == 'thu tin' || t == 'noi dung thu';
-        }).firstOrNull;
-        if (h != null) {
-          final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
-          final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
-          final width = exit != null && exit.right > 0
-              ? exit.right * 1.02
-              : (maxR > 480 ? maxR : 720.0);
-          await gameGesture(width * 0.90, h.y);
-          await Future<void>.delayed(const Duration(milliseconds: 550));
-          continue;
+      final modalHeader = screen.where((i) {
+        final t = foldVietnamese(i.text);
+        return t == 'thu tin' ||
+            t == 'noi dung thu' ||
+            t == 'chi tiet hoat dong' ||
+            t == 'chi tiet quy tac' ||
+            t == 'thong tin tai khoan' ||
+            t == 'chon mon khach';
+      }).firstOrNull;
+      if (modalHeader != null) {
+        final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
+        final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+        final width = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (maxR > 480 ? maxR : 720.0);
+        await gameGesture(width * 0.915, modalHeader.y);
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        continue;
+      }
+      // Also detect "Chi tiết hoạt động" modal when OCR misses its banner title
+      // (e.g. "Chủ đề HĐ:" + "Thưởng cá nhân" over Trận Chí Tôn).
+      final detailBodyAnchor = screen.where((i) {
+        final t = foldVietnamese(i.text);
+        return t.startsWith('chu de hd') || t.contains('quy tac: chi tiet');
+      }).firstOrNull;
+      if (detailBodyAnchor != null) {
+        final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+        final width = maxR > 540 ? maxR * 1.04 : 720.0;
+        final closedVisually = await closeDialog();
+        if (!closedVisually) {
+          // Red X sits ~80px (0.075*width) above "Chủ đề HĐ:" on the right edge.
+          await gameGesture(width * 0.905, (detailBodyAnchor.y - width * 0.075).clamp(120.0, detailBodyAnchor.y));
         }
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        continue;
       }
       if (_hasLabels(screen, ['Về Phủ'])) {
         await tapRecognizedText(screen, 'Về Phủ');
@@ -5265,7 +5423,16 @@ class GameEngine {
         final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
         await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.78);
       } else if (_hasLabels(screen, ['Thoát'])) {
-        await tapRecognizedText(screen, 'Thoát');
+        final curSig = screen.take(6).map((e) => foldVietnamese(e.text)).join('|');
+        if (curSig.isNotEmpty && curSig == lastExitSig) {
+          // A modal is blocking the Thoát button behind it; dismiss modal first!
+          if (!await closeDialog()) {
+            await tapGameBack();
+          }
+        } else {
+          lastExitSig = curSig;
+          await tapRecognizedText(screen, 'Thoát');
+        }
       } else if (attempt.isEven) {
         // Most game sub-screens (Binh khố, Thư viện, Nhà lao, etc.) exit via top-right dragon back.
         if (!await tapGameBack() && !await closeDialog() && screen.isNotEmpty) {
@@ -5327,12 +5494,15 @@ class GameEngine {
       });
 
   Future<bool> _dismissGenericReward(List<GameText> screen) async {
+    if (_isEstateHome(screen) || _hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) {
+      return false;
+    }
     if (!screen.any((item) {
       final f = foldVietnamese(item.text);
       return f.contains('chuc mung') ||
           f.contains('nhan duoc') ||
-          f.contains('thuong') ||
-          f.contains('nhan thuong');
+          f.contains('nhan vao cho bat ky') ||
+          f.contains('nhap cho trong');
     })) {
       return false;
     }
@@ -5800,16 +5970,43 @@ class GameEngine {
       }
       home = await safeScan();
     }
-    final btn = home.where((i) {
+    // Prefer "Hoạt Động Phúc Lợi" (stacked 2-line icon in top row); never tap
+    // "Phúc Lợi Nạp Đầu", "Thẻ Đặc Quyền", or "Phúc Lợi Quảng Cáo".
+    final hoatDongHeaders = home.where((i) {
       final f = foldVietnamese(i.text);
-      return f == 'phuc loi' || f.contains('phuc loi');
+      return f == 'hoat dong' || f == 'hoatdong' || f == 'hoat dong phuc loi';
+    }).toList();
+    GameText? btn = home.where((i) {
+      final f = foldVietnamese(i.text);
+      if (f.contains('nap dau') || f.contains('quang cao') || f.contains('the dac')) {
+        return false;
+      }
+      if (f == 'hoat dong phuc loi') return true;
+      if (f == 'phuc loi' && hoatDongHeaders.isNotEmpty) {
+        return hoatDongHeaders.any(
+          (hd) => (hd.x - i.x).abs() <= 90 && i.y >= hd.y - 10 && i.y <= hd.y + 80,
+        );
+      }
+      return false;
+    }).firstOrNull;
+    btn ??= home.where((i) {
+      final f = foldVietnamese(i.text);
+      return f == 'phuc loi' &&
+          !home.any((other) {
+            final of = foldVietnamese(other.text);
+            return (of.contains('nap dau') || of.contains('quang cao')) &&
+                (other.x - i.x).abs() <= 90 &&
+                (other.y - i.y).abs() <= 90;
+          });
     }).firstOrNull;
     if (btn == null || !await gameGesture(btn.x, btn.y)) return uncertain();
     await Future<void>.delayed(const Duration(milliseconds: 800));
+    final opened = await safeScan();
+    if (opened.isEmpty || _isEstateHome(opened)) return uncertain();
 
     for (var step = 0; step < 10 && !cancelled; step++) {
-      final screen = await safeScan();
-      if (screen.isEmpty) break;
+      final screen = step == 0 ? opened : await safeScan();
+      if (screen.isEmpty || _isEstateHome(screen)) break;
       if (await _cancelSpendDialogIfPresent(screen)) break;
       if (await _dismissGenericReward(screen)) {
         await Future<void>.delayed(const Duration(milliseconds: 450));
@@ -5864,15 +6061,20 @@ class GameEngine {
       final entry = home.where((i) {
         final f = foldVietnamese(i.text);
         return f == foldVietnamese(entryLabel) ||
-            (entryLabel == 'Nhiệm vụ' && (f == 'nv ngay' || f.contains('nhiem vu')));
+            (entryLabel == 'Nhiệm vụ' &&
+                (f == 'nv ngay' ||
+                    f == 'thuong ngay' ||
+                    f.contains('nhiem vu')));
       }).firstOrNull;
       if (entry == null) continue;
       if (!await gameGesture(entry.x, entry.y)) continue;
       await Future<void>.delayed(const Duration(milliseconds: 800));
+      final opened = await safeScan();
+      if (opened.isEmpty || _isEstateHome(opened)) continue;
 
       for (var step = 0; step < 10 && !cancelled; step++) {
-        final screen = await safeScan();
-        if (screen.isEmpty) break;
+        final screen = step == 0 ? opened : await safeScan();
+        if (screen.isEmpty || _isEstateHome(screen)) break;
         if (await _cancelSpendDialogIfPresent(screen)) break;
         if (await _dismissGenericReward(screen)) {
           await Future<void>.delayed(const Duration(milliseconds: 450));
@@ -5927,19 +6129,26 @@ class GameEngine {
 
     final eventBtn = home.where((i) {
       final f = foldVietnamese(i.text);
+      if (f.contains('nap dau') || f.contains('phuc loi') || f.contains('quang cao')) {
+        return false;
+      }
       return f == 'han gio' ||
           f.contains('thuong han gio') ||
-          f == 'hoat dong' ||
+          f.contains('hoat dong server') ||
           f.contains('su kien');
     }).firstOrNull;
     if (eventBtn == null || !await gameGesture(eventBtn.x, eventBtn.y)) {
       return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
     }
     await Future<void>.delayed(const Duration(milliseconds: 800));
+    final opened = await safeScan();
+    if (opened.isEmpty || _isEstateHome(opened)) {
+      return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
+    }
 
     for (var step = 0; step < 10 && !cancelled; step++) {
-      final screen = await safeScan();
-      if (screen.isEmpty) break;
+      final screen = step == 0 ? opened : await safeScan();
+      if (screen.isEmpty || _isEstateHome(screen)) break;
       if (await _cancelSpendDialogIfPresent(screen)) break;
       if (await _dismissGenericReward(screen)) {
         await Future<void>.delayed(const Duration(milliseconds: 450));

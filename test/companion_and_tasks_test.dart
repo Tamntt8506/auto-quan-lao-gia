@@ -3696,4 +3696,178 @@ void main() {
     expect(taps.first.x, closeTo(539, 5));
     expect(taps.first.y, closeTo(1516, 5));
   });
+
+  test('v1.0.80: clipped email "& dangnga766729a" matches and Thông tin người chơi closes to Vào Game', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var step = 0;
+    var backTapped = false;
+    Map<String, Object> label(String text, int x, int y, {int w = 220}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (step) {
+          0 => [
+            label('Đăng nhập tài khoản game', 537, 822, w: 460),
+            label('& dangnga766729a', 502, 1054, w: 320),
+            label('Đăng ký Quên mật khẩu', 535, 1331, w: 480),
+            label('Đăng nhập', 536, 1514, w: 220),
+          ],
+          1 => [
+            label('Thông tin người chơi', 542, 154, w: 340),
+            label('Trung Đế', 240, 290, w: 180),
+            label('S557', 285, 1363, w: 120),
+          ],
+          2 => [
+            label('VNM-S557', 537, 1612, w: 220),
+            label('Đâ Sever', 800, 1610, w: 180),
+            label('Vào Game', 540, 1754, w: 260),
+          ],
+          _ => [
+            label('Xuất Phủ', 990, 160, w: 140),
+            label('Phủ Trạch', 270, 2240, w: 180),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        step++;
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final outcome = await GameEngine().loginSavedProfile(
+      const AccountProfile(username: 'dangnga766729@gmail.com', server: 557),
+      tapAvatar: () async => true,
+      tapGameLoginButton: (_) async => true,
+      tapSavedAccountsArrow: (_) async => true,
+      tapGameBack: () async {
+        backTapped = true;
+        step = 2;
+        return true;
+      },
+    );
+    expect(outcome, TaskOutcome.completed);
+    expect(backTapped, isTrue);
+  });
+
+  test('v1.0.80: collectDailyMail ignores "nhân" in "[Thư cá nhân]" / "Đại Nhân" and closes cleanly', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var stage = 0; // 0: estate, 1: mail list, 2: mail detail (text-only), 3: mail list, 4: estate
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y, {int w = 240}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (stage) {
+          0 || 4 => [
+            label('Xuất Phủ', 990, 200, w: 140),
+            label('Phủ Trạch', 270, 2280, w: 180),
+            label('Hòm Thư', 90, 1725, w: 120),
+          ],
+          1 || 3 => [
+            label('Xuất Phủ', 990, 200, w: 140),
+            label('Thư tín', 540, 577, w: 220),
+            label('Thư hiện tại: 1/7', 537, 667, w: 280),
+            label('[Thư cá nhân]Tước đoạt bổng lộc', 530, 797, w: 500),
+          ],
+          _ => [
+            label('Xuất Phủ', 990, 200, w: 140),
+            label('Nội dung thư', 539, 579, w: 260),
+            label('[Thư cá nhân]Tước đoạt bổng lộc', 373, 733, w: 500),
+            label('Đại Nhân chưa tham gia nhiệm vụ Quốc Gia', 543, 840, w: 600),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final x = (args['x'] as num).toDouble();
+        final y = (args['y'] as num).toDouble();
+        taps.add((x: x, y: y));
+        if (stage == 0) {
+          stage = 1;
+        } else if (stage == 1 && (y - 797).abs() < 40) {
+          stage = 2;
+        } else if (stage == 2 && x > 900 && (y - 579).abs() < 40) {
+          stage = 3;
+        } else if (stage == 3 && x > 900 && (y - 577).abs() < 40) {
+          stage = 4;
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final result = await GameEngine().collectDailyMail(
+      tapGameBack: () async => false,
+      closeDialog: () async => false,
+    );
+    expect(result.outcome, TaskOutcome.noFreeAttempts);
+    expect(taps.length, 4); // open mail -> open row -> close detail X -> close list X
+  });
+
+  test('v1.0.80: recoverToEstate dismisses Chi tiết hoạt động modal blocking Thoát', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var stage = 0; // 0: Chi tiết hoạt động over Trận Chí Tôn, 1: Trận Chí Tôn, 2: Estate
+    Map<String, Object> label(String text, int x, int y, {int w = 240}) => {
+      'text': text,
+      'left': x - w ~/ 2,
+      'right': x + w ~/ 2,
+      'top': y - 16,
+      'bottom': y + 16,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        return switch (stage) {
+          0 => [
+            label('Thoát', 957, 165, w: 140),
+            label('Chủ đề HĐ: Giải Đấu Chí Tôn', 291, 522, w: 460),
+            label('Thưởng cá nhân Thưởng server', 296, 855, w: 460),
+          ],
+          1 => [
+            label('Trận Chí Tôn', 540, 165, w: 260),
+            label('Thoát', 957, 165, w: 140),
+          ],
+          _ => [
+            label('Xuất Phủ', 990, 200, w: 140),
+            label('Phủ Trạch', 270, 2280, w: 180),
+          ],
+        };
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final x = (args['x'] as num).toDouble();
+        final y = (args['y'] as num).toDouble();
+        if (stage == 0 && x > 600 && y > 300 && y < 500) {
+          stage = 1;
+        } else if (stage == 1 && (x - 957).abs() < 40 && (y - 165).abs() < 40) {
+          stage = 2;
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final recovered = await GameEngine().recoverToEstate(
+      tapGameBack: () async => false,
+      closeDialog: () async => false,
+    );
+    expect(recovered, isTrue);
+    expect(stage, 2);
+  });
 }

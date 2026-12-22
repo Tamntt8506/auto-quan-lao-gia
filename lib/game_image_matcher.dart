@@ -68,6 +68,33 @@ class GameImageMatcher {
 
     final searchStep = searchRegion == null ? 2 : 1;
     final step = math.max(1, math.min(w, h) ~/ 12);
+
+    // Pre-extract template sample offsets & RGB channels to avoid millions of
+    // per-pixel allocations inside the search loop on FHD+ screens.
+    final sampleDx = <int>[];
+    final sampleDy = <int>[];
+    final sampleR = <int>[];
+    final sampleG = <int>[];
+    final sampleB = <int>[];
+    for (int j = 0; j < h; j += step) {
+      for (int i = 0; i < w; i += step) {
+        final b = template.getPixel(i, j);
+        sampleDx.add(i);
+        sampleDy.add(j);
+        sampleR.add(b.r.toInt());
+        sampleG.add(b.g.toInt());
+        sampleB.add(b.b.toInt());
+      }
+    }
+    final sampleCount = sampleDx.length;
+    if (sampleCount == 0) return null;
+
+    final maxScale = sampleCount * 765.0;
+    // Any position scoring strictly below (threshold - minimumSeparation) can
+    // neither become `best >= threshold` nor disqualify `best` via separation.
+    final minRelevantScore = math.max(0.0, threshold - minimumSeparation);
+    final maxAllowedError = (1.0 - minRelevantScore) * maxScale + 1e-6;
+
     double best = 0;
     double second = 0;
     int bx = 0, by = 0;
@@ -75,23 +102,21 @@ class GameImageMatcher {
     for (var y = minY; y <= maxY; y += searchStep) {
       for (var x = minX; x <= maxX; x += searchStep) {
         double error = 0;
-        int count = 0;
+        var pruned = false;
 
-        for (int j = 0; j < h; j += step) {
-          for (int i = 0; i < w; i += step) {
-            final a = screen.getPixel(x + i, y + j);
-            final b = template.getPixel(i, j);
-
-            error += (a.r - b.r).abs() +
-                (a.g - b.g).abs() +
-                (a.b - b.b).abs();
-
-            count++;
+        for (int k = 0; k < sampleCount; k++) {
+          final a = screen.getPixel(x + sampleDx[k], y + sampleDy[k]);
+          error += (a.r - sampleR[k]).abs() +
+              (a.g - sampleG[k]).abs() +
+              (a.b - sampleB[k]).abs();
+          if (error > maxAllowedError) {
+            pruned = true;
+            break;
           }
         }
+        if (pruned) continue;
 
-        if (count == 0) continue;
-        final score = 1 - error / (count * 765);
+        final score = 1 - error / maxScale;
 
         if (score > best) {
           if ((x - bx).abs() > w / 2 ||
