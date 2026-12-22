@@ -3374,4 +3374,149 @@ void main() {
     expect(ok, isTrue);
     expect(systemBackCalled, isFalse);
   });
+
+  test('v1.0.76: runLibraryStudy re-seats retainer when Chọn Môn Khách modal overlays Thư Viện header', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var state = 'library_empty';
+    var returned = false;
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 60,
+      'right': x + 60,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        if (returned) {
+          return [label('Xuất Phủ', 665, 136), label('Phủ Trạch', 220, 1560)];
+        }
+        if (state == 'library_empty') {
+          return [
+            label('Thư Viện', 360, 90),
+            label('Hãy nhấp để phái Môn Khách đi học', 200, 560),
+          ];
+        }
+        if (state == 'picker_overlay') {
+          // Real in-game behavior: Thư Viện header remains visible behind dimmed Chọn Môn Khách modal!
+          return [
+            label('Thư Viện', 360, 90),
+            label('Chọn Môn Khách', 360, 320),
+            label('Hàn Tín', 220, 540),
+            label('Phái', 560, 540),
+          ];
+        }
+        return [
+          label('Thư Viện', 360, 90),
+          label('Hàn Tín', 200, 520),
+          label('02:59:58', 200, 570),
+        ];
+      }
+      if (call.method == 'gameGesture') {
+        if (state == 'library_empty') {
+          state = 'picker_overlay';
+        } else if (state == 'picker_overlay') {
+          state = 'library_studying';
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final res = await GameEngine().runLibraryStudy(
+      tapGameBack: () async {
+        returned = true;
+        return true;
+      },
+    );
+    expect(res.outcome, TaskOutcome.completed);
+    expect(res.confirmedAttempts, 1);
+  });
+
+  test('v1.0.76: runEstate retries Hoa An body coordinate when calligraphy label tap misses', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var opened = '';
+    final taps = <({double x, double y})>[];
+    Map<String, Object> label(String text, int x, int y) => {
+      'text': text,
+      'left': x - 40,
+      'right': x + 40,
+      'top': y - 12,
+      'bottom': y + 12,
+    };
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'scanGame') {
+        if (opened == 'su_gia') {
+          return [
+            label('Xử lý chính vụ', 360, 90),
+            label('Chưa có chính vụ cần xử lý', 360, 1250),
+          ];
+        }
+        if (opened == 'hoa_an') {
+          return [
+            label('Kinh doanh tư sản', 360, 90),
+            label('Hồi phục', 575, 480),
+            label('Hồi phục', 575, 840),
+            label('Hồi phục', 575, 1200),
+          ];
+        }
+        if (opened == 'tri_ky') {
+          return [
+            label('Tri Kỷ', 360, 90),
+            label('Đã kết giao', 140, 140),
+            label('Chưa kết giao', 320, 140),
+            label('Tình cảm', 500, 140),
+            label('Tinh lực: 0/3', 200, 1520),
+          ];
+        }
+        if (opened == 'hai_nhi') {
+          return [
+            label('Hài nhi của tôi', 360, 90),
+            label('Chỗ hiện tại: 2/2', 560, 500),
+            label('Hồi phục nhanh', 160, 1440),
+          ];
+        }
+        return [
+          label('Xuất Phủ', 665, 136),
+          label('Hoa An', 245, 995),
+          label('Phủ Trạch', 220, 1580),
+        ];
+      }
+      if (call.method == 'gameGesture') {
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final x = (args['x'] as num).toDouble();
+        final y = (args['y'] as num).toDouble();
+        taps.add((x: x, y: y));
+        if (x < 180) {
+          opened = 'su_gia';
+        } else if (x > 300 && x < 450) {
+          // Only body tap (x ~ 338), NOT offset calligraphy label (x = 245), opens Hoa An!
+          opened = 'hoa_an';
+        } else if (x >= 450 && x < 600) {
+          opened = 'tri_ky';
+        } else if (x >= 600) {
+          opened = 'hai_nhi';
+        }
+        return true;
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    final full = await engine.runEstate(
+      tapGameBack: () async {
+        opened = '';
+        return true;
+      },
+      recordActivity: (_, _) async {},
+    );
+    expect(full.outcome, TaskOutcome.noFreeAttempts);
+    // Verify it first tapped the label (x=245), detected Phủ Trạch didn't change, then tapped Hoa An's body (x~338)!
+    expect(taps.any((t) => (t.x - 245).abs() < 5), isTrue);
+    expect(taps.any((t) => t.x > 300 && t.x < 420), isTrue);
+  });
 }

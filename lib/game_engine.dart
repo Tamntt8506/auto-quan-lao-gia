@@ -1282,6 +1282,8 @@ class GameEngine {
       count++;
     }
     if (remaining != 0 && count < limit) {
+      // Always try to exit Binh khố back to Kinh Thành cleanly so we never strand recovery inside Binh khố.
+      await _returnFromCityTask(tapGameBack);
       return (outcome: _uncertainOutcome, confirmedAttempts: count);
     }
     final returned = await _returnFromCityTask(tapGameBack);
@@ -1341,7 +1343,7 @@ class GameEngine {
         item.y - button.y <= 4 * button.height &&
         (item.x - button.x).abs() <= 4 * button.height;
     final counters = screen.where((item) => belowButton(item, button));
-    final free = RegExp(r'^mien phi hom nay\s*:\s*([0-3Oo])\s*[/|]\s*1$');
+    final free = RegExp(r'^mien phi hom nay\s*:\s*([0-9Oo]+)\s*[/|]\s*1$');
     final material = RegExp(r'^([0-9Oo]+)\s*[/|]\s*1$');
     final counts = <int>[];
     for (final item in counters) {
@@ -1354,12 +1356,13 @@ class GameEngine {
       final bulkButtons = screen.where(
         (item) => matchesText(item.text, 'chế tạo 10 lần'),
       );
-      // Both buttons show the same stock when crafting uses materials.
+      // Both buttons show the same stock when crafting uses materials (no free attempts left).
       final bulkCost = RegExp('^${stock.replaceAll('0', '[0Oo]')}\\s*[/|]\\s*1[0Oo]\$');
       if (stock == '0' ||
           (bulkButtons.length == 1 && screen.any((item) =>
               belowButton(item, bulkButtons.single) &&
-              bulkCost.hasMatch(foldVietnamese(item.text))))) {
+              bulkCost.hasMatch(foldVietnamese(item.text)))) ||
+          !screen.any((item) => foldVietnamese(item.text).contains('mien phi'))) {
         counts.add(0);
       }
     }
@@ -1618,14 +1621,29 @@ class GameEngine {
     );
   }
 
+  Future<bool> _tapEstateCandidates(List<({double x, double y})> candidates) async {
+    for (var i = 0; i < candidates.length && !cancelled; i++) {
+      final pt = candidates[i];
+      if (!await gameGesture(pt.x, pt.y)) continue;
+      if (i == candidates.length - 1) return true;
+      final leftEstate = await _waitForScreen(
+        (items) => items.isNotEmpty && !_isEstateHome(items),
+        timeout: const Duration(milliseconds: 1800),
+      );
+      if (leftEstate.isNotEmpty) return true;
+    }
+    return false;
+  }
+
   Future<bool> _openGovernmentAffairs() async {
     final screen = await _waitForScreen(_isEstateHome);
     if (screen.isEmpty) return false;
+    final candidates = <({double x, double y})>[];
     final direct = screen
         .where((item) => matchesText(item.text, 'sư gia'))
         .toList();
     if (direct.length == 1) {
-      return gameGesture(direct.single.x, direct.single.y);
+      candidates.add((x: direct.single.x, y: direct.single.y));
     }
     final bubble = screen
         .where((item) =>
@@ -1635,9 +1653,8 @@ class GameEngine {
             !item.text.contains('('))
         .firstOrNull;
     if (bubble != null) {
-      return gameGesture(bubble.x, bubble.y + 3 * bubble.height);
+      candidates.add((x: bubble.x, y: bubble.y + 3 * bubble.height));
     }
-    // Tiểu Sư Gia icon sits right on top of Sư gia's label; tap Sư gia's body well above-right.
     final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
     final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
     final width = exit != null && exit.right > 0
@@ -1649,9 +1666,9 @@ class GameEngine {
     if (tsg != null) {
       final tapX = (tsg.x + width * 0.065).clamp(width * 0.10, width * 0.26);
       final tapY = (tsg.y - width * 0.155).clamp(width * 0.40, tsg.y - 40.0);
-      return gameGesture(tapX, tapY);
+      candidates.add((x: tapX, y: tapY));
     }
-    // Coordinate fallback matching Sư gia's standing position on left side of Phủ Trạch.
+    // Verified Sư gia body center on Phủ Trạch (left standing NPC).
     final footerItems = screen.where((item) =>
         containsText(item.text, 'phu trach') ||
         containsText(item.text, 'kinh thanh') ||
@@ -1662,17 +1679,19 @@ class GameEngine {
           .map((item) => item.y)
           .reduce((a, b) => a > b ? a : b);
       if (footerY > minY) {
-        final tapY = (footerY - width * 0.84).clamp(minY, footerY - width * 0.15);
-        return gameGesture(width * 0.145, tapY);
+        final tapY = (footerY - width * 0.85).clamp(minY, footerY - width * 0.15);
+        candidates.add((x: width * 0.14, y: tapY));
       }
     }
-    return false;
+    return _tapEstateCandidates(candidates);
   }
 
   Future<bool> _openEstateActivity(List<String> labels) async {
     final screen = await _waitForScreen(_isEstateHome);
     if (screen.isEmpty) return false;
     final folded = labels.map(foldVietnamese).toSet();
+    final candidates = <({double x, double y})>[];
+
     final directBubbleNeedles = <String>[
       if (folded.contains('tri ky')) ...['gio lon', 'vao phong'],
       if (folded.contains('hai nhi')) 'phu than',
@@ -1682,7 +1701,8 @@ class GameEngine {
           .where((item) => containsText(item.text, needle))
           .firstOrNull;
       if (bubble != null) {
-        return gameGesture(bubble.x, bubble.y);
+        candidates.add((x: bubble.x, y: bubble.y));
+        break;
       }
     }
 
@@ -1694,7 +1714,8 @@ class GameEngine {
         final tapY = folded.contains('tri ky')
             ? match.tapY - (match.item.height * 4.5).clamp(90.0, 210.0)
             : match.tapY;
-        return gameGesture(match.tapX, tapY);
+        candidates.add((x: match.tapX, y: tapY));
+        break;
       }
     }
 
@@ -1704,37 +1725,42 @@ class GameEngine {
             .where((item) => containsText(item.text, needle))
             .firstOrNull;
         if (bubble != null) {
-          return gameGesture(bubble.x, bubble.y + 3.2 * bubble.height);
+          candidates.add((x: bubble.x, y: bubble.y + 3.2 * bubble.height));
+          break;
         }
       }
     }
 
+    // Verified NPC body centers on Phủ Trạch (if brush label/bubble tap sits off the hitbox).
     final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
     final footerItems = screen.where((item) =>
         containsText(item.text, 'phu trach') ||
         containsText(item.text, 'kinh thanh') ||
         containsText(item.text, 'cua tiem')).toList();
-    if (exit != null && footerItems.isNotEmpty) {
-      final minY = exit.y + exit.height;
+    if (footerItems.isNotEmpty) {
+      final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+      final width = exit != null && exit.right > 0
+          ? exit.right * 1.02
+          : (maxR > 480 ? maxR : 720.0);
+      final minY = exit != null ? exit.y + exit.height : width * 0.30;
       final footerY = footerItems
           .map((item) => item.y)
           .reduce((a, b) => a > b ? a : b);
-      final width = exit.right > 0 ? exit.right * 1.02 : 720.0;
       double yUpFromFooter(double ratio) =>
           (footerY - width * ratio).clamp(minY, footerY - width * 0.15);
       if (footerY > minY) {
         if (folded.contains('hoa an')) {
-          return gameGesture(width * 0.465, yUpFromFooter(0.74));
+          candidates.add((x: width * 0.47, y: yUpFromFooter(0.72)));
         }
         if (folded.contains('tri ky')) {
-          return gameGesture(width * 0.735, yUpFromFooter(0.84));
+          candidates.add((x: width * 0.76, y: yUpFromFooter(0.79)));
         }
         if (folded.contains('hai nhi')) {
-          return gameGesture(width * 0.84, yUpFromFooter(0.55));
+          candidates.add((x: width * 0.90, y: yUpFromFooter(0.60)));
         }
       }
     }
-    return false;
+    return _tapEstateCandidates(candidates);
   }
 
   Future<TaskExecution> _runChildren(Future<bool> Function() tapGameBack) async {
@@ -2618,11 +2644,38 @@ class GameEngine {
       home = await _waitForScreen(_isEstateHome);
     }
     if (home.isEmpty || !_isEstateHome(home)) return uncertain();
-    final mailBtn = home.where((item) {
-      final t = foldVietnamese(item.text);
-      return t == 'thu' || t == 'hom thu';
-    }).toList();
-    if (mailBtn.length != 1 || !await gameGesture(mailBtn.single.x, mailBtn.single.y)) {
+    final mailMatches = _resolveLabelMatches(home, 'Hòm Thư');
+    final mailBtn = mailMatches.isNotEmpty
+        ? [(x: mailMatches.first.tapX, y: mailMatches.first.tapY)]
+        : home
+            .where((item) {
+              final t = foldVietnamese(item.text);
+              return t == 'thu' || t == 'hom thu' || t == 'homthu';
+            })
+            .map((item) => (x: item.x, y: item.y))
+            .toList();
+    ({double x, double y})? mailTarget;
+    if (mailBtn.length == 1) {
+      mailTarget = mailBtn.single;
+    } else {
+      // Fallback: Hòm Thư icon sits on the left rail between Tiểu Sư Gia and Đạo Cụ.
+      final tsg = _resolveLabelMatches(home, 'Tiểu Sư Gia').firstOrNull?.item;
+      final bag = _resolveLabelMatches(home, 'Đạo Cụ').firstOrNull?.item;
+      final exit = _resolveLabelMatches(home, 'Xuất Phủ').firstOrNull?.item;
+      final footer = home.where((i) =>
+          containsText(i.text, 'phu trach') || containsText(i.text, 'kinh thanh')).toList();
+      final maxR = home.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+      final width = exit != null && exit.right > 0 ? exit.right * 1.02 : (maxR > 480 ? maxR : 720.0);
+      if (tsg != null && bag != null && bag.y > tsg.y) {
+        mailTarget = (x: (tsg.x + bag.x) / 2, y: (tsg.y + bag.y) / 2);
+      } else if (bag != null) {
+        mailTarget = (x: bag.x, y: (bag.y - width * 0.165).clamp(200.0, bag.y - 60.0));
+      } else if (footer.isNotEmpty) {
+        final footerY = footer.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+        mailTarget = (x: width * 0.085, y: (footerY - width * 0.57).clamp(300.0, footerY - 120.0));
+      }
+    }
+    if (mailTarget == null || !await gameGesture(mailTarget.x, mailTarget.y)) {
       return uncertain();
     }
 
@@ -2888,6 +2941,7 @@ class GameEngine {
         'hoan thanh',
         'nhan',
         if (hasCompletedSeat) 'hoan thanh nhanh',
+        if (hasCompletedSeat) 'da hoan thanh',
       });
       if (claimBtns.isNotEmpty) {
         final btn = claimBtns.first;
@@ -2989,8 +3043,7 @@ class GameEngine {
         final seat = seatBtns.first;
         if (!await gameGesture(seat.x, seat.y)) return uncertain();
         await Future<void>.delayed(const Duration(milliseconds: 450));
-        var picker = await _waitForScreen((items) =>
-            items.any((i) {
+        bool isRetainerPicker(List<GameText> items) => items.any((i) {
               final t = foldVietnamese(i.text);
               return t == 'chon mon khach' ||
                   t == 'hoc tap' ||
@@ -2998,8 +3051,10 @@ class GameEngine {
                   t == 'chon' ||
                   t.contains('khong co mon khach') ||
                   t.contains('da het');
-            }) &&
-            !isLibraryScreen(items));
+            });
+        // Note: Chọn Môn Khách opens as a modal over Thư Viện, so the "Thư Viện"
+        // top header often stays visible behind the dimmed backdrop; do NOT require !isLibraryScreen.
+        var picker = await _waitForScreen(isRetainerPicker);
         if (picker.isEmpty) return uncertain();
         if (picker.any((i) {
           final t = foldVietnamese(i.text);
@@ -3061,7 +3116,7 @@ class GameEngine {
           }
           await Future<void>.delayed(const Duration(milliseconds: 450));
           final nextPicker = await _waitForScreen(
-            (items) => !isLibraryScreen(items) && rowButtonsOf(items).isNotEmpty,
+            (items) => rowButtonsOf(items).isNotEmpty,
           );
           if (nextPicker.isEmpty) break;
           picker = nextPicker;
@@ -3076,7 +3131,9 @@ class GameEngine {
           assignedThisRun.add(foldVietnamese(chosenRetainer));
         }
         await Future<void>.delayed(const Duration(milliseconds: 450));
-        screen = await _waitForScreen(isLibraryScreen);
+        screen = await _waitForScreen(
+          (items) => isLibraryScreen(items) && !isRetainerPicker(items),
+        );
         if (screen.isEmpty) return uncertain();
         count++;
         continue;
@@ -5106,6 +5163,13 @@ class GameEngine {
         await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.78);
       } else if (_hasLabels(screen, ['Thoát'])) {
         await tapRecognizedText(screen, 'Thoát');
+      } else if (attempt.isEven) {
+        // Most game sub-screens (Binh khố, Thư viện, Nhà lao, etc.) exit via top-right dragon back.
+        if (!await tapGameBack() && !await closeDialog() && screen.isNotEmpty) {
+          final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+          final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+          await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.75);
+        }
       } else if (!await closeDialog()) {
         if (!await tapGameBack() && screen.isNotEmpty) {
           final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
