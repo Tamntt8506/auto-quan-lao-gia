@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'account_profile.dart';
 import 'auto_scheduler.dart';
 import 'remote_dashboard.dart';
+import 'task_preset.dart';
 
 /// Notifier bumped whenever the user updates Cloud connection settings so
 /// [HomePage] and [AutoModeShell] immediately refresh their runner/transport.
@@ -141,11 +142,15 @@ class CloudSyncBundle {
   final List<CloudSyncedAccount> accounts;
   final List<String> groups;
   final Map<String, dynamic> defaultConfig;
+  final Map<String, ProfileTaskPreset> groupPresets;
+  final Map<String, ProfileTaskPreset> accountPresets;
 
   const CloudSyncBundle({
     required this.accounts,
     required this.groups,
     required this.defaultConfig,
+    this.groupPresets = const {},
+    this.accountPresets = const {},
   });
 }
 
@@ -330,12 +335,31 @@ class CloudRunnerBridge {
       );
     }
 
+    final groupPresets = <String, ProfileTaskPreset>{};
+    final accountPresets = <String, ProfileTaskPreset>{};
+    for (final item in accounts) {
+      if (item.configSource == 'Cài riêng' && item.flutterTasks.isNotEmpty) {
+        accountPresets[TaskPresetStorage.accountKey(item.profile)] =
+            ProfileTaskPreset.fromCloudConfig(item.config, item.flutterTasks);
+      } else if (item.configSource == 'Theo nhóm' &&
+          item.profile.group.isNotEmpty &&
+          item.flutterTasks.isNotEmpty) {
+        groupPresets.putIfAbsent(
+          item.profile.group,
+          () =>
+              ProfileTaskPreset.fromCloudConfig(item.config, item.flutterTasks),
+        );
+      }
+    }
+
     return CloudSyncBundle(
       accounts: accounts,
       groups: groups,
       defaultConfig: res['defaultConfig'] is Map
           ? Map<String, dynamic>.from(res['defaultConfig'] as Map)
           : const {},
+      groupPresets: groupPresets,
+      accountPresets: accountPresets,
     );
   }
 

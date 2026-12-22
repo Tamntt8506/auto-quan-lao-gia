@@ -5,6 +5,7 @@ import 'account_profile.dart';
 import 'auto_scheduler.dart';
 import 'calculators_page.dart';
 import 'cloud_transport.dart';
+import 'task_preset.dart';
 
 /// Implement this interface with an authenticated transport before enabling remote commands.
 abstract class RemoteTransport {
@@ -211,6 +212,20 @@ class _AutoModeShellState extends State<AutoModeShell> {
         ...bundle.groups,
       }.toList();
       await ProfileStorage.saveGroups(allGroups);
+      if (bundle.groupPresets.isNotEmpty) {
+        final mergedGrpPresets = {
+          ...await TaskPresetStorage.loadGroupPresets(),
+          ...bundle.groupPresets,
+        };
+        await TaskPresetStorage.saveGroupPresets(mergedGrpPresets);
+      }
+      if (bundle.accountPresets.isNotEmpty) {
+        final mergedAccPresets = {
+          ...await TaskPresetStorage.loadAccountPresets(),
+          ...bundle.accountPresets,
+        };
+        await TaskPresetStorage.saveAccountPresets(mergedAccPresets);
+      }
       final sched = scheduler ?? AutoScheduler();
       await sched.load();
       CloudRunnerBridge.applyConfigToScheduler(bundle.defaultConfig, sched);

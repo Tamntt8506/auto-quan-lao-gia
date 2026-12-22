@@ -7,6 +7,7 @@ import 'cloud_transport.dart';
 import 'remote_dashboard.dart';
 import 'profile_editor.dart';
 import 'account_profile.dart';
+import 'task_preset.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,6 +70,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   List<AccountProfile> profiles = [];
   List<String> groups = [];
+  Map<String, ProfileTaskPreset> groupPresets = {};
+  Map<String, ProfileTaskPreset> accountPresets = {};
   String _selectedGroupFilter = '__all__';
   final _profileSearchCtrl = TextEditingController();
   final _seatSearchCtrl = TextEditingController();
@@ -159,6 +162,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _bootstrap() async {
     await Future.wait([
       loadProfiles(),
+      _loadPresets(),
       _loadAttemptLimits(),
       _loadSavedTasks(),
       loadProgress(),
@@ -173,8 +177,227 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _onCloudConfigChanged() {
     loadProfiles();
+    _loadPresets();
     loadProgress();
     _reloadCloudRunner();
+  }
+
+  Future<void> _loadPresets() async {
+    final gMap = await TaskPresetStorage.loadGroupPresets();
+    final aMap = await TaskPresetStorage.loadAccountPresets();
+    if (!mounted) return;
+    setState(() {
+      groupPresets = gMap;
+      accountPresets = aMap;
+    });
+  }
+
+  ProfileTaskPreset _currentGlobalDefaultPreset() => ProfileTaskPreset(
+        tasks: Map<String, bool>.from(tasks),
+        thaoPhatLimit:
+            (int.tryParse(_attemptInputs['Thảo phạt']?.text.trim() ?? '') ?? 10)
+                .clamp(1, 999),
+        thongThuongLimit:
+            (int.tryParse(_attemptInputs['Thông thương']?.text.trim() ?? '') ??
+                    10)
+                .clamp(1, 999),
+        prisonMode: _prisonMode,
+        sitPhuConfig: _sitPhuConfig,
+        sitInstitutesConfig: _sitInstitutesConfig,
+        nhatKyConfig: _nhatKyConfig,
+      );
+
+  ResolvedProfilePreset _resolveProfilePreset(AccountProfile profile) =>
+      TaskPresetStorage.resolve(
+        profile: profile,
+        globalDefault: _currentGlobalDefaultPreset(),
+        groupPresets: groupPresets,
+        accountPresets: accountPresets,
+      );
+
+  Future<void> _editGroupPreset(String groupName) async {
+    final existing = groupPresets[groupName];
+    final result = await showTaskPresetEditorDialog(
+      context,
+      title: '⚙ Cài nhiệm vụ nhóm: $groupName',
+      subtitle: existing != null
+          ? 'Nhóm này đang dùng cấu hình riêng · áp dụng cho tất cả acc trong nhóm (trừ acc cài riêng).'
+          : 'Nhóm đang kế thừa Nhiệm vụ mặc định · lưu để tạo cấu hình riêng cho nhóm này.',
+      initialPreset: existing ?? _currentGlobalDefaultPreset(),
+      hasExistingOverride: existing != null,
+      clearButtonLabel: 'Về Mặc định',
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      if (result.cleared) {
+        groupPresets.remove(groupName);
+      } else if (result.preset != null) {
+        groupPresets[groupName] = result.preset!;
+      }
+    });
+    await TaskPresetStorage.saveGroupPresets(groupPresets);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.cleared
+              ? 'Nhóm "$groupName" đã quay về kế thừa Nhiệm vụ mặc định.'
+              : 'Đã lưu cấu hình riêng cho nhóm "$groupName"!',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editAccountPreset(AccountProfile profile) async {
+    final key = TaskPresetStorage.accountKey(profile);
+    final existing = accountPresets[key];
+    final resolved = _resolveProfilePreset(profile);
+    final fallbackLabel = profile.group.isNotEmpty &&
+            groupPresets.containsKey(profile.group)
+        ? 'Theo nhóm [${profile.group}]'
+        : 'Nhiệm vụ mặc định';
+    final result = await showTaskPresetEditorDialog(
+      context,
+      title: '⚙ Cài riêng: ${profile.username} (${profile.serverCode})',
+      subtitle: existing != null
+          ? 'Tài khoản này đang dùng cấu hình riêng (ưu tiên cao nhất).'
+          : 'Đang kế thừa: $fallbackLabel · lưu để cài nhiệm vụ riêng cho acc này.',
+      initialPreset: resolved.preset,
+      hasExistingOverride: existing != null,
+      clearButtonLabel: 'Xóa cài riêng',
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      if (result.cleared) {
+        accountPresets.remove(key);
+      } else if (result.preset != null) {
+        accountPresets[key] = result.preset!;
+      }
+    });
+    await TaskPresetStorage.saveAccountPresets(accountPresets);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.cleared
+              ? '${profile.username} đã quay về kế thừa $fallbackLabel.'
+              : 'Đã lưu cấu hình riêng cho ${profile.username}!',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _renameGroupDialog(String oldName) async {
+    final ctrl = TextEditingController(text: oldName);
+    final nextName = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Đổi tên nhóm'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Tên nhóm mới',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, ctrl.text.trim()),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (!mounted || nextName == null || nextName.isEmpty || nextName == oldName) {
+      return;
+    }
+    if (groups.contains(nextName)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nhóm "$nextName" đã tồn tại.')),
+      );
+      return;
+    }
+    setState(() {
+      final idx = groups.indexOf(oldName);
+      if (idx >= 0) groups[idx] = nextName;
+      for (var i = 0; i < profiles.length; i++) {
+        if (profiles[i].group == oldName) {
+          profiles[i] = profiles[i].copyWith(group: nextName);
+        }
+      }
+      final movedPreset = groupPresets.remove(oldName);
+      if (movedPreset != null) {
+        groupPresets[nextName] = movedPreset;
+      }
+      if (_selectedGroupFilter == oldName) {
+        _selectedGroupFilter = nextName;
+      }
+    });
+    await saveProfiles();
+    await TaskPresetStorage.saveGroupPresets(groupPresets);
+  }
+
+  Future<void> _deleteGroupDialog(String groupName) async {
+    final memberCount = profiles.where((p) => p.group == groupName).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Xóa nhóm "$groupName"?'),
+        content: Text(
+          memberCount > 0
+              ? '$memberCount tài khoản trong nhóm sẽ chuyển về Chưa phân nhóm (không bị xóa tài khoản).'
+              : 'Nhóm này chưa có tài khoản nào.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Hủy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFEF4444),
+            ),
+            child: const Text('Xóa nhóm'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    setState(() {
+      groups.remove(groupName);
+      groupPresets.remove(groupName);
+      for (var i = 0; i < profiles.length; i++) {
+        if (profiles[i].group == groupName) {
+          profiles[i] = profiles[i].copyWith(group: '');
+        }
+      }
+      if (_selectedGroupFilter == groupName) {
+        _selectedGroupFilter = '__all__';
+      }
+    });
+    await saveProfiles();
+    await TaskPresetStorage.saveGroupPresets(groupPresets);
+  }
+
+  Future<void> _runGroupNow(String groupName) async {
+    final members = profiles.where((p) => p.group == groupName).toList();
+    if (members.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nhóm "$groupName" chưa có tài khoản nào.')),
+      );
+      return;
+    }
+    final enabledMembers = members.where((p) => p.selected).toList();
+    await _startAuto(
+      overrideProfiles: enabledMembers.isNotEmpty ? enabledMembers : members,
+    );
   }
 
   Future<void> _reloadCloudRunner() async {
@@ -445,7 +668,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _startAuto() async {
+  Future<void> _startAuto({List<AccountProfile>? overrideProfiles}) async {
     if (_autoBusy) return;
     if (!accessibilityEnabled) {
       await checkAccessibility();
@@ -462,13 +685,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (profiles.isEmpty) {
       await loadProfiles();
     }
-    final selectedTasks = [
-      for (final task in tasks.entries)
-        if (task.value) task.key,
-    ];
-    final selectedProfiles =
+    final selectedProfiles = overrideProfiles ??
         profiles.where((profile) => profile.selected).toList();
-    if (selectedTasks.isEmpty || selectedProfiles.isEmpty) {
+    if (selectedProfiles.isEmpty) {
       setState(
         () => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.',
       );
@@ -493,24 +712,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'Tự ngồi quan/thư/thương',
       'Nhất kỵ đương thiên',
     };
-    if (!supported.containsAll(selectedTasks)) {
-      setState(
-        () => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.',
-      );
-      _syncOverlayStatus();
-      return;
-    }
 
-    final requestedLimits = <String, int>{};
-    for (final task
-        in selectedTasks.where(AutoScheduler.configurableLimits.contains)) {
-      final count = int.tryParse(_attemptInputs[task]!.text.trim());
-      if (count == null || count < 1) {
-        setState(() => _autoMessage = 'Nhập số lượt lớn hơn 0 cho $task.');
+    // Resolve each profile's exact 3-tier preset (Account > Group > Default).
+    final runPlan = <({AccountProfile profile, ResolvedProfilePreset resolved})>[];
+    for (final profile in selectedProfiles) {
+      final resolved = _resolveProfilePreset(profile);
+      final pTasks = resolved.preset.enabledTasks;
+      if (pTasks.isEmpty) continue;
+      if (!supported.containsAll(pTasks)) {
+        setState(
+          () => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.',
+        );
         _syncOverlayStatus();
         return;
       }
-      requestedLimits[task] = count;
+      runPlan.add((profile: profile, resolved: resolved));
+    }
+
+    if (runPlan.isEmpty) {
+      setState(
+        () => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.',
+      );
+      _syncOverlayStatus();
+      return;
     }
 
     setState(() {
@@ -519,6 +743,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
     _syncOverlayStatus();
     gameEngine.reset();
+    final savedPrisonMode = _prisonMode;
+    final savedSitPhu = _sitPhuConfig;
+    final savedSitInst = _sitInstitutesConfig;
+    final savedNhatKy = _nhatKyConfig;
     try {
       await checkScreenCapturePermission();
       if (needsScreenCapturePermission) {
@@ -546,10 +774,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (gameEngine.cancelled) return;
       String? lastProfile;
       String? lastTask;
-      await scheduler.run(
-        profiles: selectedProfiles,
-        tasks: selectedTasks,
-        requestedLimits: requestedLimits,
+      final allSkippedReasons = <String>[];
+      for (final item in runPlan) {
+        if (gameEngine.cancelled) break;
+        final profile = item.profile;
+        final preset = item.resolved.preset;
+        scheduler.prisonMode = preset.prisonMode;
+        scheduler.sitPhuConfig = preset.sitPhuConfig;
+        scheduler.sitInstitutesConfig = preset.sitInstitutesConfig;
+        scheduler.nhatKyConfig = preset.nhatKyConfig;
+        await scheduler.run(
+          profiles: [profile],
+          tasks: preset.enabledTasks,
+          requestedLimits: preset.requestedLimits,
         login: (profile) async {
           lastProfile = profile.username;
           try {
@@ -702,12 +939,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _syncOverlayStatus();
           if (mounted) setState(() {});
         },
-      );
-      if (mounted && scheduler.skippedReasons.isNotEmpty) {
+        );
+        allSkippedReasons.addAll(scheduler.skippedReasons);
+      }
+      if (mounted && allSkippedReasons.isNotEmpty) {
         final detail = gameEngine.loginIssue?.trim();
         setState(() {
           _autoMessage =
-              'Đã chạy xong lượt (bỏ qua: ${scheduler.skippedReasons.join(', ')}).'
+              'Đã chạy xong lượt (bỏ qua: ${allSkippedReasons.join(', ')}).'
               '${detail == null || detail.isEmpty ? '' : '\n$detail'}';
         });
       } else if (mounted &&
@@ -733,6 +972,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     } finally {
+      scheduler.prisonMode = savedPrisonMode;
+      scheduler.sitPhuConfig = savedSitPhu;
+      scheduler.sitInstitutesConfig = savedSitInst;
+      scheduler.nhatKyConfig = savedNhatKy;
       if (mounted) setState(() => _autoBusy = false);
       _syncOverlayStatus();
       // Push newly recorded run logs to TLQLG Cloud Server if paired.
@@ -1075,8 +1318,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               const SizedBox(width: 6),
               for (final g in groups) ...[
                 ChoiceChip(
-                  label: Text(
-                    '$g (${profiles.where((p) => p.group == g).length})',
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (groupPresets.containsKey(g))
+                        Container(
+                          width: 7,
+                          height: 7,
+                          margin: const EdgeInsets.only(right: 5),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF10B981),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      Text('$g (${profiles.where((p) => p.group == g).length})'),
+                    ],
                   ),
                   selected: _selectedGroupFilter == g,
                   onSelected: (_) => setState(() => _selectedGroupFilter = g),
@@ -1091,6 +1347,96 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
         ),
+        if (_selectedGroupFilter != '__all__' &&
+            _selectedGroupFilter != '__none__' &&
+            groups.contains(_selectedGroupFilter)) ...[
+          const SizedBox(height: 8),
+          Builder(
+            builder: (_) {
+              final gName = _selectedGroupFilter;
+              final hasCustom = groupPresets.containsKey(gName);
+              final customTaskCount =
+                  groupPresets[gName]?.enabledTasks.length ?? 0;
+              return Card(
+                margin: EdgeInsets.zero,
+                color: const Color(0xFF131D33),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.folder_special,
+                            size: 18,
+                            color: hasCustom
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFDDB66B),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              hasCustom
+                                  ? 'Nhóm "$gName" · Cấu hình riêng ($customTaskCount nhiệm vụ)'
+                                  : 'Nhóm "$gName" · Đang kế thừa Nhiệm vụ mặc định',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () => _editGroupPreset(gName),
+                            icon: const Icon(Icons.tune, size: 16),
+                            label: const Text('Cài nhiệm vụ nhóm này'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          FilledButton.icon(
+                            onPressed: _autoBusy
+                                ? null
+                                : () => _runGroupNow(gName),
+                            icon: const Icon(Icons.play_arrow, size: 16),
+                            label: const Text('Chạy nhóm này'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _renameGroupDialog(gName),
+                            icon: const Icon(Icons.edit, size: 15),
+                            label: const Text('Đổi tên'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _deleteGroupDialog(gName),
+                            icon: const Icon(Icons.delete_outline, size: 15),
+                            label: const Text('Xóa nhóm'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFFEF4444),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
         if (profiles.length >= 4) ...[
           const SizedBox(height: 8),
           Row(
@@ -1144,9 +1490,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ...visibleIndices.map((i) {
             final p = profiles[i];
             final waitRem = scheduler.remaining(p);
+            final resolved = _resolveProfilePreset(p);
+            final badgeColor = resolved.source == 'account'
+                ? const Color(0xFFDDB66B)
+                : resolved.source == 'group'
+                    ? const Color(0xFF10B981)
+                    : const Color(0xFF94A3B8);
             return Card(
               margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
+                contentPadding: const EdgeInsets.only(left: 4, right: 6),
                 leading: Checkbox(
                   value: p.selected,
                   onChanged: (value) => selectProfile(i, value ?? false),
@@ -1171,15 +1524,46 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                subtitle: Text(
-                  [
-                    p.serverCode,
-                    if (p.character.isNotEmpty) p.character,
-                    if (p.group.isNotEmpty) '[${p.group}]',
-                    if (waitRem > Duration.zero)
-                      'Chờ ${(waitRem.inSeconds + 59) ~/ 60}p',
-                  ].join(' · '),
-                  style: const TextStyle(fontSize: 12),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      [
+                        p.serverCode,
+                        if (p.character.isNotEmpty) p.character,
+                        if (p.group.isNotEmpty) '[${p.group}]',
+                        if (waitRem > Duration.zero)
+                          'Chờ ${(waitRem.inSeconds + 59) ~/ 60}p',
+                      ].join(' · '),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: badgeColor.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            '${resolved.sourceLabel} · ${resolved.preset.enabledTasks.length} mục',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: badgeColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1187,10 +1571,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      constraints:
+                          const BoxConstraints(minWidth: 30, minHeight: 30),
+                      icon: Icon(
+                        Icons.tune,
+                        size: 18,
+                        color: resolved.source == 'account'
+                            ? const Color(0xFFDDB66B)
+                            : const Color(0xFF818CF8),
+                      ),
+                      tooltip: 'Cài nhiệm vụ riêng',
+                      onPressed: () => _editAccountPreset(p),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 30, minHeight: 30),
                       icon: Icon(
                         p.pinned ? Icons.star : Icons.star_border,
-                        size: 19,
+                        size: 18,
                         color: p.pinned ? const Color(0xFFDDB66B) : null,
                       ),
                       tooltip: 'Ghim lên đầu',
@@ -1199,15 +1599,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      icon: const Icon(Icons.edit, size: 19),
+                      constraints:
+                          const BoxConstraints(minWidth: 30, minHeight: 30),
+                      icon: const Icon(Icons.edit, size: 18),
                       onPressed: () => changeProfile(i),
                     ),
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      icon: const Icon(Icons.delete_outline, size: 19),
+                      constraints:
+                          const BoxConstraints(minWidth: 30, minHeight: 30),
+                      icon: const Icon(Icons.delete_outline, size: 18),
                       onPressed: () => deleteProfile(i),
                     ),
                   ],
@@ -2440,13 +2842,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         Row(
           children: [
             const Expanded(
-              child: Text(
-                'DANH SÁCH NHIỆM VỤ',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Color(0xFFDDB66B),
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'DANH SÁCH NHIỆM VỤ',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFDDB66B),
+                    ),
+                  ),
+                  Text(
+                    'Mặc định chung · Ưu tiên: Cài riêng acc > Cài riêng nhóm > Mặc định',
+                    style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+                  ),
+                ],
               ),
             ),
             TextButton(
