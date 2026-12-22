@@ -121,11 +121,15 @@ class GameEngine {
   }
 
   static final Map<String, List<RegExp>> _stylizedAliases = {
-    'hoang cung': [RegExp(r'^hoang\s*c+ung$')],
+    'hoang cung': [RegExp(r'^hoang\s*c+un[gq]?$')],
     'thu vien': [RegExp(r'^(thu|the)\s*vien$')],
-    'binh kho': [RegExp(r'^(binh|biuk|buk)\s*k[hk]o$')],
-    'luu day': [RegExp(r'^(?:luu|peu|leu|pau)\s*d[ao]?y$')],
+    'binh kho': [RegExp(r'^(binh|biuk|buk)\s*k[hk][o0a]?$')],
+    'luu day': [RegExp(r'^(?:luu|peu|leu|pau)\s*d[aoe]?y$')],
     'nha lao': [RegExp(r'^nha\s*l[ao]+$')],
+    'nha mon': [RegExp(r'^nh[ao]\s*m[o0]n$')],
+    'ngan hieu': [RegExp(r'^ng[ao]n\s*h[il]?[eê]u$')],
+    'lien minh': [RegExp(r'^l[il][eê]n\s*minh$')],
+    'dien vo': [RegExp(r'^d[il][eê]n\s*v[o0]$')],
     'tang kinh cac': [RegExp(r'^tang\s*kin[hk]+\s*c(?:[ao]c|k?s)$')],
     'xep hang': [RegExp(r'^xep\s*h[ao]n[gq]$')],
     'thao phat': [RegExp(r'^th[ao]+\s*phat$')],
@@ -709,12 +713,33 @@ class GameEngine {
   }
 
   bool _isEstateNotice(List<GameText> screen) {
-    final title = _hasLabels(screen, ['Thông Báo']);
-    final subtitle = _hasLabels(screen, ['Hoạt Động Đặc Biệt']);
+    if (_hasLabels(screen, ['Thư tín']) || _hasLabels(screen, ['Nội dung thư'])) {
+      return false;
+    }
+    final title = _hasLabels(screen, ['Thông Báo']) ||
+        screen.any((item) {
+          final f = foldVietnamese(item.text);
+          return f == 'thong bao he thong' ||
+              f == 'thong bao cap nhat' ||
+              f == 'thong bao bao tri' ||
+              f == 'thong bao hoat dong';
+        });
+    final subtitle = _hasLabels(screen, ['Hoạt Động Đặc Biệt']) ||
+        screen.any((item) {
+          final f = foldVietnamese(item.text);
+          return f.contains('thoi gian mo khoa') ||
+              f.contains('chi tiet hoat dong') ||
+              f.contains('noi dung thong bao') ||
+              f.contains('hoat dong chieu mo') ||
+              f.contains('lien dong');
+        });
     final mute = screen.any(_isEstateMuteLabel);
-    return (title && (subtitle || mute)) || (subtitle && mute) ||
-        screen.any((item) => RegExp(r'^[0-9]+\s*ngay\s*sau\s*nhac\s*lai$')
-            .hasMatch(foldVietnamese(item.text)));
+    final dismissBtn = _hasLabels(screen, ['Xác nhận']) ||
+        _hasLabels(screen, ['Đóng']) ||
+        _hasLabels(screen, ['Đã hiểu']);
+    return (title && (subtitle || mute || dismissBtn || _hasLabels(screen, ['Xuất Phủ']))) ||
+        (subtitle && (mute || _hasLabels(screen, ['Xuất Phủ']))) ||
+        mute;
   }
 
   bool _isEstateReminder(List<GameText> screen) =>
@@ -770,10 +795,12 @@ class GameEngine {
           containsText(item.text, 'liên kết mạng thất bại') ||
           containsText(item.text, 'test mạng'));
 
-  bool _isEstateMuteLabel(GameText item) =>
-      matchesText(item.text, 'hôm nay không nhắc lại') ||
-      RegExp(r'^[0-9]+\s*ngay\s*sau\s*nhac\s*lai$')
-          .hasMatch(foldVietnamese(item.text));
+  bool _isEstateMuteLabel(GameText item) {
+    final f = foldVietnamese(item.text);
+    return matchesText(item.text, 'hôm nay không nhắc lại') ||
+        f.contains('hom nay khong nhac lai') ||
+        f.contains('ngay sau nhac lai');
+  }
 
   bool _isReturnToServerDialog(List<GameText> screen) =>
       _hasLabels(screen, ['Hủy']) &&
@@ -900,7 +927,7 @@ class GameEngine {
                 _isFortunePacket(screen) ||
                 _isFortuneDisableConfirm(screen));
         attempt++) {
-      if (attempt >= 14) {
+      if (attempt >= 18) {
         loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
         return [];
       }
@@ -987,39 +1014,86 @@ class GameEngine {
       }
 
       loginIssue = 'Đã vào Phủ trạch nhưng chưa đóng được hộp Thông Báo.';
-      final title = screen.where((item) => matchesText(item.text, 'thông báo')).singleOrNull;
+      final title = screen.where((item) {
+        final f = foldVietnamese(item.text);
+        return matchesText(item.text, 'thông báo') ||
+            f == 'thong bao he thong' ||
+            f == 'thong bao cap nhat' ||
+            f == 'thong bao bao tri' ||
+            f == 'thong bao hoat dong';
+      }).firstOrNull;
       final subtitle = screen.where((item) =>
-          matchesText(item.text, 'hoạt động đặc biệt')).singleOrNull;
-      final exit = screen.where((item) => matchesText(item.text, 'xuất phủ')).singleOrNull;
+          matchesText(item.text, 'hoạt động đặc biệt')).firstOrNull;
+      final exit = screen.where((item) => matchesText(item.text, 'xuất phủ')).firstOrNull;
       final mute = screen.where(_isEstateMuteLabel).firstOrNull;
       final header = subtitle ?? title;
       if (header == null) {
-        // Promotional event banner ("3 ngày sau nhắc lại") without "Thông Báo" header.
-        if (mute == null) return [];
-        if (muteNotice != null) {
+        // Promotional event banner ("3 ngày sau nhắc lại" / "Thời gian mở khóa") without "Thông Báo" header.
+        if (mute != null && muteNotice != null) {
           await muteNotice(mute);
         }
-        final closeX = exit?.x ?? mute.right * 1.035;
-        final closeY = mute.y * 0.318;
+        final maxR = screen.isNotEmpty
+            ? screen.map((e) => e.right).reduce((a, b) => a > b ? a : b)
+            : 720.0;
+        final width = exit != null && exit.right > 0
+            ? exit.right * 1.02
+            : (maxR > 480 ? maxR : 720.0);
+        final maxY = screen.isNotEmpty
+            ? screen.map((e) => e.y).reduce((a, b) => a > b ? a : b)
+            : 1600.0;
+        final closeX = exit?.x ?? (mute != null ? mute.right * 1.035 : width * 0.905);
+        final closeY = mute != null ? mute.y * 0.318 : maxY * 0.265;
         if (!await gameGesture(closeX, closeY)) return [];
         await Future<void>.delayed(const Duration(milliseconds: 650));
         screen = await _waitForScreen(estateOrPopup);
         continue;
       }
       final scopedMute = screen.where((item) =>
-          _isEstateMuteLabel(item) && item.y > header.y).singleOrNull;
-      final x = exit?.x ?? (scopedMute == null ? null : scopedMute.right - 1.3 * scopedMute.height);
-      if (x == null || x <= header.x || (exit != null && exit.y >= header.y)) {
-        return [];
-      }
+          _isEstateMuteLabel(item) && item.y > header.y).firstOrNull;
       if (scopedMute != null && muteNotice != null) {
         loginIssue = 'Chưa xác nhận được ô Hôm nay không nhắc lại.';
         if (!await muteNotice(scopedMute)) return [];
       }
+      if (subtitle == null && scopedMute == null) {
+        // Generic opening "Thông Báo" modal with confirm/close button or top-right X.
+        if (_hasLabels(screen, ['Xác nhận'])) {
+          if (!await tapRecognizedText(screen, 'Xác nhận')) return [];
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          screen = await _waitForScreen(estateOrPopup);
+          continue;
+        }
+        if (_hasLabels(screen, ['Đóng'])) {
+          if (!await tapRecognizedText(screen, 'Đóng')) return [];
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          screen = await _waitForScreen(estateOrPopup);
+          continue;
+        }
+        if (_hasLabels(screen, ['Đã hiểu'])) {
+          if (!await tapRecognizedText(screen, 'Đã hiểu')) return [];
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          screen = await _waitForScreen(estateOrPopup);
+          continue;
+        }
+      }
+      final maxR = screen.isNotEmpty
+          ? screen.map((e) => e.right).reduce((a, b) => a > b ? a : b)
+          : 720.0;
+      final fallbackWidth = exit != null && exit.right > 0
+          ? exit.right * 1.02
+          : (maxR > 480 ? maxR : 720.0);
+      final x = exit?.x ??
+          (scopedMute != null
+              ? scopedMute.right - 1.3 * scopedMute.height
+              : fallbackWidth * 0.905);
+      if (x <= header.x || (exit != null && exit.y >= header.y)) {
+        return [];
+      }
 
-      // The notice's X is at the upper right, just below its subtitle.
+      // The notice's X is at the upper right, aligned with header or just below subtitle.
       final y = subtitle == null
-          ? header.y + 1.8 * header.height
+          ? (scopedMute != null
+              ? header.y + 1.8 * header.height
+              : header.y)
           : subtitle.y + (title != null && subtitle.y > title.y
               ? (subtitle.y - title.y) * 0.24
               : subtitle.height * 0.55);
@@ -1065,9 +1139,9 @@ class GameEngine {
       if (!await tapRecognizedText(city, 'Xuất Phủ')) {
         return (outcome: _uncertainOutcome, confirmedAttempts: 0);
       }
-      city = await _waitForLabels(['Về Phủ', 'Kinh Thành', 'Hoàng Cung']);
+      city = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
     }
-    if (!_hasLabels(city, ['Về Phủ', 'Kinh Thành', 'Hoàng Cung'])) {
+    if (!_hasLabels(city, ['Về Phủ', 'Kinh Thành'])) {
       return (outcome: _uncertainOutcome, confirmedAttempts: 0);
     }
 
@@ -1078,26 +1152,28 @@ class GameEngine {
             _hasLabels(items, ['Điện Thái Hòa']) ||
             _hasLabels(items, ['Thành Tựu']));
 
+    var court = <GameText>[];
     final courtLabels = _resolveLabelMatches(city, 'Hoàng Cung');
-    if (courtLabels.length != 1) {
-      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
-    }
-    final hc = courtLabels.single;
-    if (!await gameGesture(hc.tapX, hc.tapY)) {
-      return (outcome: _uncertainOutcome, confirmedAttempts: 0);
-    }
-    var court = await _waitForScreen(
-      isCourtOverview,
-      timeout: const Duration(milliseconds: 2200),
-    );
-    if (court.isEmpty && !cancelled) {
-      // On tall phones the "Hoàng Cung" banner floats above the roof wing while
-      // the golden palace hall touch target sits slightly down-left.
-      final palaceX = (hc.tapX - hc.item.width * 1.15).clamp(20.0, hc.tapX);
-      final palaceY = hc.tapY + hc.item.height * 1.6;
-      if (!await gameGesture(palaceX, palaceY)) {
+    if (courtLabels.isNotEmpty) {
+      final hc = courtLabels.first;
+      if (!await gameGesture(hc.tapX, hc.tapY)) {
         return (outcome: _uncertainOutcome, confirmedAttempts: 0);
       }
+      court = await _waitForScreen(
+        isCourtOverview,
+        timeout: const Duration(milliseconds: 2200),
+      );
+      if (court.isEmpty && !cancelled) {
+        // On tall phones the "Hoàng Cung" banner floats above the roof wing while
+        // the golden palace hall touch target sits slightly down-left.
+        final palaceX = (hc.tapX - hc.item.width * 1.15).clamp(20.0, hc.tapX);
+        final palaceY = hc.tapY + hc.item.height * 1.6;
+        if (!await gameGesture(palaceX, palaceY)) {
+          return (outcome: _uncertainOutcome, confirmedAttempts: 0);
+        }
+        court = await _waitForScreen(isCourtOverview);
+      }
+    } else if (await _openCityTask('Hoàng Cung', aliases: const ['Hoàng cung', 'Hoang Cung'])) {
       court = await _waitForScreen(isCourtOverview);
     }
     if (court.isEmpty) {
@@ -1145,9 +1221,14 @@ class GameEngine {
       return (outcome: _uncertainOutcome, confirmedAttempts: attempts);
     }
     final returnToEstate = await _waitForLabels(['Về Phủ', 'Kinh Thành']);
-    if (!await tapRecognizedText(returnToEstate, 'Về Phủ') ||
-        (await _waitForScreen(_isEstateHome)).isEmpty) {
+    if (returnToEstate.isEmpty) {
       return (outcome: _uncertainOutcome, confirmedAttempts: attempts);
+    }
+    if (!stayInCity) {
+      if (!await tapRecognizedText(returnToEstate, 'Về Phủ') ||
+          (await _waitForScreen(_isEstateHome)).isEmpty) {
+        return (outcome: _uncertainOutcome, confirmedAttempts: attempts);
+      }
     }
     return (
       outcome: alreadyClaimed ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
@@ -1538,11 +1619,7 @@ class GameEngine {
   }
 
   Future<bool> _openGovernmentAffairs() async {
-    final screen = await _waitForScreen((items) =>
-        _isEstateHome(items) &&
-        (_hasLabels(items, ['Sư gia']) ||
-            items.any((i) => containsText(i.text, 'chính vụ')) ||
-            _hasLabels(items, ['Tiểu Sư Gia'])));
+    final screen = await _waitForScreen(_isEstateHome);
     if (screen.isEmpty) return false;
     final direct = screen
         .where((item) => matchesText(item.text, 'sư gia'))
@@ -1552,19 +1629,42 @@ class GameEngine {
     }
     final bubble = screen
         .where((item) =>
-            containsText(item.text, 'chính vụ') &&
+            (containsText(item.text, 'chính vụ') ||
+                containsText(item.text, 'phê duyệt')) &&
             !containsText(item.text, 'xử lý chính vụ') &&
             !item.text.contains('('))
         .firstOrNull;
     if (bubble != null) {
       return gameGesture(bubble.x, bubble.y + 3 * bubble.height);
     }
-    // Tiểu Sư Gia icon sits right on top of Sư gia's label; tap Sư gia above-right.
+    // Tiểu Sư Gia icon sits right on top of Sư gia's label; tap Sư gia's body well above-right.
+    final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
+    final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+    final width = exit != null && exit.right > 0
+        ? exit.right * 1.02
+        : (maxR > 480 ? maxR : 720.0);
     final tsg = screen
         .where((item) => matchesText(item.text, 'tiểu sư gia'))
         .firstOrNull;
     if (tsg != null) {
-      return gameGesture(tsg.x + tsg.height * 0.7, tsg.y - tsg.height * 1.8);
+      final tapX = (tsg.x + width * 0.065).clamp(width * 0.10, width * 0.26);
+      final tapY = (tsg.y - width * 0.155).clamp(width * 0.40, tsg.y - 40.0);
+      return gameGesture(tapX, tapY);
+    }
+    // Coordinate fallback matching Sư gia's standing position on left side of Phủ Trạch.
+    final footerItems = screen.where((item) =>
+        containsText(item.text, 'phu trach') ||
+        containsText(item.text, 'kinh thanh') ||
+        containsText(item.text, 'cua tiem')).toList();
+    if (footerItems.isNotEmpty) {
+      final minY = exit != null ? exit.y + exit.height : width * 0.30;
+      final footerY = footerItems
+          .map((item) => item.y)
+          .reduce((a, b) => a > b ? a : b);
+      if (footerY > minY) {
+        final tapY = (footerY - width * 0.84).clamp(minY, footerY - width * 0.15);
+        return gameGesture(width * 0.145, tapY);
+      }
     }
     return false;
   }
@@ -1715,16 +1815,21 @@ class GameEngine {
     GameText? readyChoice(List<GameText> items, ({int remaining, GameText? counter}) turns) {
       final counter = turns.counter;
       if (counter == null) return null;
-      final reward = RegExp(r'^chinh ti(?:ch|ck)\s*\+\s*[1-9][0-9]*$');
-      final choices = items.where((item) =>
-          item.y > counter.y && reward.hasMatch(foldVietnamese(item.text)));
-      return choices.length == 1 ? choices.single : null;
+      final reward = RegExp(r'^chinh\s*ti(?:ch|ck)\s*\+\s*[1-9][0-9]*$');
+      final choices = items
+          .where((item) =>
+              item.y > counter.y && reward.hasMatch(foldVietnamese(item.text)))
+          .toList()
+        ..sort((a, b) => a.y.compareTo(b.y));
+      // Floating "Chính tích +16" reward toasts drift upward above the real scroll button;
+      // always pick the bottom-most match inside the choice parchment.
+      return choices.isEmpty ? null : choices.last;
     }
 
-    bool isReady(List<GameText> items, {int? expectedRemaining}) {
+    bool isReady(List<GameText> items, {int? maxRemaining}) {
       final t = _governmentTurns(items);
       if (t == null) return false;
-      if (expectedRemaining != null && t.remaining != expectedRemaining) return false;
+      if (maxRemaining != null && t.remaining > maxRemaining) return false;
       return t.remaining == 0 || readyChoice(items, t) != null;
     }
 
@@ -1747,7 +1852,7 @@ class GameEngine {
         return uncertain();
       }
       screen = await _waitForScreen(
-        (items) => isReady(items, expectedRemaining: turns.remaining - 1),
+        (items) => isReady(items, maxRemaining: turns.remaining - 1),
       );
       if (screen.isEmpty) return uncertain();
       count++;
@@ -1790,17 +1895,51 @@ class GameEngine {
     bool exhausted(List<GameText> screen) =>
         _hasLabels(screen, ['Kinh doanh tư sản']) &&
         screen.where((item) => foldVietnamese(item.text) == 'hoi phuc').length == 3;
-    final screen = await _waitForScreen((items) =>
+    List<GameText> businessBtns(List<GameText> screen) => screen
+        .where((item) => foldVietnamese(item.text) == 'kinh doanh')
+        .toList()
+      ..sort((a, b) => a.y.compareTo(b.y));
+
+    var screen = await _waitForScreen((items) =>
         _hasLabels(items, ['Kinh doanh tư sản']) &&
-        (exhausted(items) || _estateQuickCollection(items) != null));
+        (exhausted(items) ||
+            _estateQuickCollection(items) != null ||
+            businessBtns(items).isNotEmpty));
     if (screen.isEmpty) return uncertain();
+
     if (!exhausted(screen)) {
-      final button = _estateQuickCollection(screen);
-      if (button == null || !await gameGesture(button.x, button.y)) {
-        return uncertain();
+      final quick = _estateQuickCollection(screen);
+      if (quick != null) {
+        if (!await gameGesture(quick.x, quick.y)) return uncertain();
+        final done = await _waitForScreen(
+          exhausted,
+          timeout: const Duration(seconds: 6),
+        );
+        if (done.isNotEmpty) {
+          count = 1;
+          screen = done;
+        } else {
+          screen = await _waitForScreen(
+            (items) => _hasLabels(items, ['Kinh doanh tư sản']),
+            timeout: const Duration(seconds: 4),
+          );
+        }
       }
-      if ((await _waitForScreen(exhausted)).isEmpty) return uncertain();
-      count = 1;
+      // Fallback: tap each individual "Kinh doanh" button directly (works on VIP0 / when quick collect is absent or OCR-split).
+      for (var tap = 0; tap < 15 && !cancelled && !exhausted(screen); tap++) {
+        final btns = businessBtns(screen);
+        if (btns.isEmpty) break;
+        final btn = btns.first;
+        if (!await gameGesture(btn.x, btn.y)) return uncertain();
+        count++;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        screen = await _waitForScreen(
+          (items) => _hasLabels(items, ['Kinh doanh tư sản']),
+          timeout: const Duration(seconds: 4),
+        );
+        if (screen.isEmpty) return uncertain();
+      }
+      if (!exhausted(screen) && count == 0) return uncertain();
     }
     if (!await tapGameBack() ||
         (await _waitForScreen(_isEstateHome)).isEmpty) {
@@ -2523,7 +2662,10 @@ class GameEngine {
 
     final claimBtns = screen.where((item) {
       final t = foldVietnamese(item.text);
-      return t == 'nhan nhanh' || t == 'nhan het';
+      return t == 'nhan nhanh' ||
+          t == 'nhan het' ||
+          t == 'nhan tat ca' ||
+          t == 'nhan toan bo';
     }).toList();
     if (claimBtns.length == 1) {
       final btn = claimBtns.single;
@@ -2533,23 +2675,51 @@ class GameEngine {
           isMailScreen(items) &&
           !items.any((i) {
             final t = foldVietnamese(i.text);
-            return t == 'nhan nhanh' || t == 'nhan het';
+            return t == 'nhan nhanh' ||
+                t == 'nhan het' ||
+                t == 'nhan tat ca' ||
+                t == 'nhan toan bo';
           }));
       if (done.isEmpty) return uncertain();
       count = 1;
     } else if (_hasLabels(screen, ['Thư tín']) &&
         !screen.any((i) => emptyCountPattern.hasMatch(foldVietnamese(i.text)))) {
-      final mailRows = screen.where((item) {
-        final t = foldVietnamese(item.text);
-        return t.startsWith('[') &&
-            !t.contains('thu tin') &&
-            item.y > screen.where((h) => matchesText(h.text, 'thư tín')).first.y;
-      }).toList()
-        ..sort((a, b) => a.y.compareTo(b.y));
-      for (final row in mailRows.take(3)) {
+      final skippedKeys = <String>{};
+      for (var step = 0; step < 25 && !cancelled; step++) {
+        if (!_hasLabels(screen, ['Thư tín'])) break;
+        if (screen.any((i) => emptyCountPattern.hasMatch(foldVietnamese(i.text)))) {
+          break;
+        }
+        final headerY = screen
+            .where((h) => matchesText(h.text, 'thư tín'))
+            .first
+            .y;
+        final readStamps = screen.where((item) {
+          final t = foldVietnamese(item.text);
+          return t == 'da xem' || t == 'da linh' || t == 'da doc';
+        }).toList();
+        final mailRows = screen.where((item) {
+          final t = foldVietnamese(item.text);
+          if (item.y <= headerY) return false;
+          if (!(t.startsWith('[') || t.contains('thong bao'))) return false;
+          if (t.contains('thu tin')) return false;
+          final alreadyRead = readStamps.any(
+            (stamp) => (stamp.y - item.y).abs() <= 110,
+          );
+          if (alreadyRead) return false;
+          final key = '$t@${(item.y / 45).round()}';
+          return !skippedKeys.contains(key);
+        }).toList()
+          ..sort((a, b) => a.y.compareTo(b.y));
+        if (mailRows.isEmpty) break;
+
+        final row = mailRows.first;
+        final rowKey = '${foldVietnamese(row.text)}@${(row.y / 45).round()}';
         if (!await gameGesture(row.x, row.y)) break;
-        final detail = await _waitForScreen(isMailDetail,
-            timeout: const Duration(seconds: 5));
+        final detail = await _waitForScreen(
+          isMailDetail,
+          timeout: const Duration(seconds: 5),
+        );
         if (detail.isEmpty) break;
         if (_hasLabels(detail, ['Nhận'])) {
           if (await tapRecognizedText(detail, 'Nhận')) {
@@ -2567,6 +2737,7 @@ class GameEngine {
             }
           }
         } else {
+          skippedKeys.add(rowKey);
           await closeModal(detail);
           screen = await _waitForScreen(isMailScreen);
         }
@@ -4495,23 +4666,27 @@ class GameEngine {
         return null;
       }
 
-      // Smart first pan direction based on real Kinh Thành map layout (left vs right side)
-      // so we find buildings in 1-2 swipes instead of sweeping the wrong half first.
+      // Smart first pan direction verified from real Kinh Thành map layout:
+      // LEFT of center: Diễn Võ, Hàn Lâm, Yến Tiệc, Quốc Gia, Thảo Phạt
+      // CENTER (default entry): Hoàng Cung, Thư Viện, Binh Khố, Lưu Đày
+      // RIGHT of center: Thông Thương, Nha Môn, Ngân Hiệu, Liên Minh, Nhà Lao, Xếp Hạng, Thăm Hỏi, Tàng Kinh Các
       const rightSideKeywords = [
-        'thao phat',
         'thong thuong',
-        'tang kinh cac',
-        'bang xep hang',
-        'dien vo',
+        'nha mon',
         'ngan hieu',
         'lien minh',
-        'phu ban',
+        'nha lao',
+        'xep hang',
+        'bang xep hang',
+        'tham hoi',
+        'tang kinh cac',
+        'lang yen cac',
       ];
       final foldedTask = foldVietnamese(task);
       final preferRightFirst = rightSideKeywords.any(foldedTask.contains);
 
       hit = await panSearch(2, preferRightFirst) ??
-          await panSearch(4, !preferRightFirst);
+          await panSearch(3, !preferRightFirst);
     }
     if (hit == null) return false;
     final candidates = <({double x, double y})>[
@@ -4524,7 +4699,7 @@ class GameEngine {
       if (!await gameGesture(pt.x, pt.y)) continue;
       final leftCity = await _waitForScreen(
         (items) => !_hasLabels(items, ['Về Phủ', 'Kinh Thành']),
-        timeout: const Duration(seconds: 2),
+        timeout: const Duration(milliseconds: 3500),
       );
       if (leftCity.isNotEmpty) return true;
     }
@@ -4892,7 +5067,7 @@ class GameEngine {
       }
     }
 
-    for (var attempt = 0; attempt < 4 && !cancelled; attempt++) {
+    for (var attempt = 0; attempt < 5 && !cancelled; attempt++) {
       final screen = await tryScan();
       if (_isEstateHome(screen)) return true;
       if (_isReturnToServerDialog(screen) || _isExitGameDialog(screen)) {
@@ -4921,6 +5096,9 @@ class GameEngine {
       }
       if (_hasLabels(screen, ['Về Phủ'])) {
         await tapRecognizedText(screen, 'Về Phủ');
+      } else if (_hasLabels(screen, ['Phủ Trạch', 'Kinh Thành', 'Phụ Bản'])) {
+        // On bottom-tab screens (e.g. Phụ Bản / Cửa Tiệm / Ải / Môn Khách), tap Phủ Trạch tab directly.
+        await tapRecognizedText(screen, 'Phủ Trạch');
       } else if (screen.any(_isSmithReward) ||
           screen.any((i) => containsText(i.text, 'chuc mung nhan duoc'))) {
         final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
@@ -4938,14 +5116,26 @@ class GameEngine {
       await Future<void>.delayed(const Duration(milliseconds: 550));
     }
     if (cancelled) return false;
-    await systemBack();
-    await Future<void>.delayed(const Duration(milliseconds: 450));
-    await openGame();
-    final afterBack = await tryScan();
-    if (_isReturnToServerDialog(afterBack) || _isExitGameDialog(afterBack)) {
-      await tapRecognizedText(afterBack, 'Hủy');
+    final beforeFallback = await tryScan();
+    if (_isEstateHome(beforeFallback)) return true;
+    if (_isReturnToServerDialog(beforeFallback) || _isExitGameDialog(beforeFallback)) {
+      await tapRecognizedText(beforeFallback, 'Hủy');
       await Future<void>.delayed(const Duration(milliseconds: 500));
+      final home = await _waitForEstate(muteNotice: muteNotice);
+      return home.isNotEmpty;
     }
+    if (_hasLabels(beforeFallback, ['Về Phủ'])) {
+      await tapRecognizedText(beforeFallback, 'Về Phủ');
+      final home = await _waitForEstate(muteNotice: muteNotice);
+      return home.isNotEmpty;
+    }
+    // NEVER press Android hardware back when main navigation tabs are visible (that exits the game!).
+    if (_hasLabels(beforeFallback, ['Phủ Trạch', 'Kinh Thành'])) {
+      await tapRecognizedText(beforeFallback, 'Phủ Trạch');
+      final home = await _waitForEstate(muteNotice: muteNotice);
+      return home.isNotEmpty;
+    }
+    await openGame();
     final home = await _waitForEstate(muteNotice: muteNotice);
     return home.isNotEmpty;
   }
@@ -5222,7 +5412,48 @@ class GameEngine {
     );
   }
 
-  /// Mỏ tài nguyên (Tranh Đoạt / Khai Khoáng): thu hoạch mỏ sẵn có & chiếm mỏ trống ở các khu 1–4.
+  Future<bool> _openFuBanTab() async {
+    final current = await safeScan();
+    if (current.isEmpty) return false;
+    final alreadyInFuBan = !_isEstateHome(current) &&
+        !_hasLabels(current, ['Về Phủ', 'Kinh Thành']) &&
+        _hasLabels(current, ['Phụ Bản']);
+    if (alreadyInFuBan) return true;
+    final tabBtns = _resolveLabelMatches(current, 'Phụ Bản');
+    if (tabBtns.isEmpty) return false;
+    tabBtns.sort((a, b) => b.tapY.compareTo(a.tapY));
+    if (!await gameGesture(tabBtns.first.tapX, tabBtns.first.tapY)) {
+      return false;
+    }
+    final opened = await _waitForScreen(
+      (items) =>
+          _hasLabels(items, ['Phụ Bản']) &&
+          !_isEstateHome(items) &&
+          !_hasLabels(items, ['Về Phủ']),
+      timeout: const Duration(seconds: 6),
+    );
+    return opened.isNotEmpty;
+  }
+
+  Future<bool> _returnFromFuBan(Future<bool> Function() tapGameBack) async {
+    for (var step = 0; step < 3 && !cancelled; step++) {
+      final cur = await safeScan();
+      if (_isEstateHome(cur)) return true;
+      if (_hasLabels(cur, ['Phủ Trạch', 'Phụ Bản'])) {
+        if (await tapRecognizedText(cur, 'Phủ Trạch') &&
+            (await _waitForScreen(_isEstateHome, timeout: const Duration(seconds: 5)))
+                .isNotEmpty) {
+          return true;
+        }
+      }
+      await tapGameBack();
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    }
+    return (await _waitForScreen(_isEstateHome, timeout: const Duration(seconds: 4)))
+        .isNotEmpty;
+  }
+
+  /// Mỏ tài nguyên (Phụ Bản -> Tranh Đoạt Tài Nguyên): thu hoạch mỏ sẵn có & chiếm mỏ trống ở các khu 1–4.
   Future<TaskExecution> runResourceMines({
     required List<int> zones,
     required Future<bool> Function() tapGameBack,
@@ -5230,20 +5461,34 @@ class GameEngine {
     var count = 0;
     TaskExecution uncertain() =>
         (outcome: _uncertainOutcome, confirmedAttempts: count);
-    final opened = await _openCityTask(
-      'Phụ Bản',
-      aliases: const ['Phụ bản', 'Tranh Đoạt', 'Mỏ Tài Nguyên'],
-    );
-    if (!opened) return uncertain();
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (!await _openFuBanTab()) return uncertain();
+    await Future<void>.delayed(const Duration(milliseconds: 600));
 
     var screen = await safeScan();
-    if (_hasLabels(screen, ['Tranh Đoạt']) ||
-        _hasLabels(screen, ['Mỏ Tài Nguyên'])) {
-      await tapRecognizedText(
-        screen,
-        _hasLabels(screen, ['Tranh Đoạt']) ? 'Tranh Đoạt' : 'Mỏ Tài Nguyên',
+    GameText? findMineBanner(List<GameText> items) => items.where((i) {
+          final f = foldVietnamese(i.text);
+          return f.contains('tranh doat tai nguyen') ||
+              f.contains('tranh doat') ||
+              f.contains('mo tai nguyen');
+        }).firstOrNull;
+    var mineBanner = findMineBanner(screen);
+    if (mineBanner == null && screen.isNotEmpty) {
+      final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+      final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+      await gameGesture(
+        maxR * 0.5,
+        maxY * 0.72,
+        endX: maxR * 0.5,
+        endY: maxY * 0.28,
+        durationMs: 360,
+        holdAtEnd: true,
       );
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      screen = await safeScan();
+      mineBanner = findMineBanner(screen);
+    }
+    if (mineBanner != null) {
+      await gameGesture(mineBanner.x, mineBanner.y);
       await Future<void>.delayed(const Duration(milliseconds: 800));
     }
 
@@ -5290,16 +5535,16 @@ class GameEngine {
       }
     }
 
-    if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+    if (!await _returnFromFuBan(tapGameBack)) return uncertain();
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
       confirmedAttempts: count,
     );
   }
 
-  /// Boss Giờ Vàng:
-  /// - Mông Cổ: **12:00–13:59 giờ VN** hằng ngày
-  /// - Cát Nhĩ Đan (T2–T6) / Tam Phiên (T7–CN): **20:00–20:59 giờ VN**
+  /// Boss Giờ Vàng (mở từ tab Phụ Bản):
+  /// - Mông Cổ (Phòng Ngự Địch): **12:00–13:59 giờ VN** hằng ngày
+  /// - Cát Nhĩ Đan (Cửu Tử Đoạt Đích T2–T6) / Tam Phiên (T7–CN): **20:00–20:59 giờ VN**
   Future<TaskExecution> runGoldenHourBoss({
     required bool isEveningBoss,
     int retainerLimit = 0,
@@ -5319,20 +5564,18 @@ class GameEngine {
     final bossTitle =
         isEveningBoss ? AutoScheduler.eveningBossNameVn(utcNow) : 'Mông Cổ';
 
-    if (!await _openCityTask(
-      'Phụ Bản',
-      aliases: [bossTitle, 'Phụ bản', 'Xâm Lược Mông Cổ'],
-    )) {
-      return uncertain();
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (!await _openFuBanTab()) return uncertain();
+    await Future<void>.delayed(const Duration(milliseconds: 700));
 
     var screen = await safeScan();
     final bossTab = screen.where((i) {
       final f = foldVietnamese(i.text);
       return f.contains(foldVietnamese(bossTitle)) ||
-          (!isEveningBoss && f.contains('mong co')) ||
-          (isEveningBoss && (f.contains('cat nhi dan') || f.contains('tam phien')));
+          (!isEveningBoss && (f.contains('mong co') || f.contains('phong ngu dich'))) ||
+          (isEveningBoss &&
+              (f.contains('cat nhi dan') ||
+                  f.contains('cuu tu doat dich') ||
+                  f.contains('tam phien')));
     }).firstOrNull;
     if (bossTab != null) {
       await gameGesture(bossTab.x, bossTab.y);
@@ -5365,7 +5608,7 @@ class GameEngine {
       count++;
     }
 
-    if (!await _returnFromCityTask(tapGameBack)) return uncertain();
+    if (!await _returnFromFuBan(tapGameBack)) return uncertain();
     return (
       outcome: count == 0 ? TaskOutcome.noFreeAttempts : TaskOutcome.completed,
       confirmedAttempts: count,

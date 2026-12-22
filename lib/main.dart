@@ -70,21 +70,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _skipAccountSwitch = false;
   String? _autoMessage;
 
+  /// Real Kinh Thành map order (center default view -> sweep right -> sweep left)
+  /// so the camera makes ONE smooth pass with zero back-and-forth swiping.
   static const _cityTaskOrder = <String>[
     'Hoàng cung',
+    'Thư viện',
     'Binh khố',
     'Lưu đày',
-    'Thư viện',
-    'Nhà lao',
-    'Thăm hỏi',
-    'Nha môn',
-    'Thảo phạt',
     'Thông thương',
-    'Tàng Kinh Các',
-    'Bảng xếp hạng',
-    'Diễn võ',
+    'Nha môn',
     'Ngân hiệu',
     'Liên minh',
+    'Nhà lao',
+    'Bảng xếp hạng',
+    'Thăm hỏi',
+    'Tàng Kinh Các',
+    'Thảo phạt',
+    'Diễn võ',
+  ];
+
+  /// Bottom-tab Phụ Bản tasks (NOT Kinh Thành map buildings).
+  static const _fuBanTaskOrder = <String>[
     'Mỏ tài nguyên',
     'Boss Mông Cổ (12h-14h)',
     'Boss Cát Nhĩ Đan (20h-21h)',
@@ -92,15 +98,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   ];
 
   static bool _isCityTask(String task) => _cityTaskOrder.contains(task);
+  static bool _isFuBanTask(String task) => _fuBanTaskOrder.contains(task);
 
-  /// Orders Phủ Trạch tasks first, then groups all Kinh Thành tasks together in
-  /// left-to-right map order so we enter Kinh Thành ONCE without ping-ponging.
+  /// Orders Phủ Trạch tasks first, then Kinh Thành buildings in real map sweep order,
+  /// then Phụ Bản bottom-tab tasks so we never pan Kinh Thành looking for Phụ Bản.
   static List<String> _optimizeTaskOrder(List<String> input) {
     final estate = <String>[];
     final city = <String>[];
+    final fuban = <String>[];
     for (final t in input) {
       if (_isCityTask(t)) {
         city.add(t);
+      } else if (_isFuBanTask(t)) {
+        fuban.add(t);
       } else {
         estate.add(t);
       }
@@ -108,7 +118,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     city.sort(
       (a, b) => _cityTaskOrder.indexOf(a).compareTo(_cityTaskOrder.indexOf(b)),
     );
-    return [...estate, ...city];
+    fuban.sort(
+      (a, b) => _fuBanTaskOrder.indexOf(a).compareTo(_fuBanTaskOrder.indexOf(b)),
+    );
+    return [...estate, ...city, ...fuban];
   }
 
   List<AccountProfile> profiles = [];
