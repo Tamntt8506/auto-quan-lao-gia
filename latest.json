@@ -1,0 +1,7 @@
+{
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.81-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.81-armv7.apk",
+    "versionCode":  5038,
+    "versionName":  "1.0.81",
+    "notes":  "- Tự kiểm tra \u0026 tải cập nhật APK ngay trong app\n- Sửa lỗi bấm nhầm Tiểu Sư Gia thay vì Sư Gia \u0026 thoát popup Xác nhận hết hạn\n- Sửa lỗi Hòm thư, Phúc lợi, Quan Phủ, đăng nhập email dài \u0026 tăng tốc FHD+"
+}
