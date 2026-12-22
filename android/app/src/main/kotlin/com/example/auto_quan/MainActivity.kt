@@ -1,14 +1,17 @@
 package com.example.auto_quan
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,6 +24,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_MEDIA_PROJECTION = 4201
+        private const val REQUEST_POST_NOTIFICATIONS = 4202
     }
 
     private val CHANNEL = "auto_quan/accessibility"
@@ -28,8 +32,10 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val encodeExecutor = Executors.newSingleThreadExecutor()
     private var pendingCapturePermissionResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var overlayListenerRef: ((String) -> Unit)? = null
     private var pendingLaunchCommand: String? = null
+    private var dartReady: Boolean = false
 
     private fun replyOnce(
         result: MethodChannel.Result,
@@ -66,15 +72,22 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val cmd = intent.getStringExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
         if (!cmd.isNullOrBlank()) {
-            methodChannel?.invokeMethod("onOverlayCommand", cmd)
-                ?: run { pendingLaunchCommand = cmd }
+            if (dartReady && methodChannel != null) {
+                mainHandler.post {
+                    methodChannel?.invokeMethod("onOverlayCommand", cmd)
+                }
+            } else {
+                pendingLaunchCommand = cmd
+            }
         }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        dartReady = false
 
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -84,19 +97,20 @@ class MainActivity : FlutterActivity() {
 
         val listener: (String) -> Unit = { command ->
             mainHandler.post {
-                methodChannel?.invokeMethod("onOverlayCommand", command)
+                if (dartReady && methodChannel != null) {
+                    methodChannel?.invokeMethod("onOverlayCommand", command)
+                } else {
+                    pendingLaunchCommand = command
+                }
             }
         }
         overlayListenerRef = listener
         FloatingOverlayService.commandListener = listener
 
-        val pendingCmd = intent?.getStringExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
-            ?: pendingLaunchCommand
-        if (!pendingCmd.isNullOrBlank()) {
-            pendingLaunchCommand = null
-            mainHandler.post {
-                methodChannel?.invokeMethod("onOverlayCommand", pendingCmd)
-            }
+        val launchCmd = intent?.getStringExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
+        if (!launchCmd.isNullOrBlank()) {
+            pendingLaunchCommand = launchCmd
+            intent?.removeExtra(FloatingOverlayService.EXTRA_PENDING_COMMAND)
         }
 
         channel.setMethodCallHandler { call, result ->
@@ -408,6 +422,99 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "consumePendingOverlayCommand" -> {
+                    dartReady = true
+                    val cmd = pendingLaunchCommand
+                    pendingLaunchCommand = null
+                    result.success(cmd)
+                }
+
+                "getAndroidSdkInt" -> {
+                    result.success(Build.VERSION.SDK_INT)
+                }
+
+                "openAppDetailsSettings" -> {
+                    val ok = try {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(ok)
+                }
+
+                "isIgnoringBatteryOptimizations" -> {
+                    val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.isIgnoringBatteryOptimizations(packageName) ?: true
+                    } else {
+                        true
+                    }
+                    result.success(ignoring)
+                }
+
+                "openBatteryOptimizationSettings" -> {
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            true
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    } else {
+                        true
+                    }
+                    result.success(ok)
+                }
+
+                "areNotificationsEnabled" -> {
+                    val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    }
+                    result.success(granted)
+                }
+
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        result.success(true)
+                    } else if (pendingNotificationPermissionResult != null) {
+                        result.success(false)
+                    } else {
+                        pendingNotificationPermissionResult = result
+                        try {
+                            requestPermissions(
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQUEST_POST_NOTIFICATIONS
+                            )
+                        } catch (_: Exception) {
+                            pendingNotificationPermissionResult = null
+                            result.success(false)
+                        }
+                    }
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -462,7 +569,23 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            val pending = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pending?.success(granted)
+        }
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        dartReady = false
         if (FloatingOverlayService.commandListener === overlayListenerRef) {
             FloatingOverlayService.commandListener = null
         }
@@ -472,6 +595,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        dartReady = false
         mainHandler.removeCallbacksAndMessages(null)
         ScreenCaptureService.onInitResult = null
         pendingCapturePermissionResult?.let {
@@ -481,6 +605,13 @@ class MainActivity : FlutterActivity() {
             }
         }
         pendingCapturePermissionResult = null
+        pendingNotificationPermissionResult?.let {
+            try {
+                it.success(false)
+            } catch (_: Exception) {
+            }
+        }
+        pendingNotificationPermissionResult = null
         if (FloatingOverlayService.commandListener === overlayListenerRef) {
             FloatingOverlayService.commandListener = null
         }

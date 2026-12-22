@@ -4,6 +4,108 @@ import 'account_profile.dart';
 
 enum TaskOutcome { completed, noFreeAttempts, interrupted, duplicateLogin, uncertain }
 
+enum LoginConflictMode {
+  yieldPlayer('yield_player', 'Nhường người chơi & đợi rồi thử lại'),
+  compete('compete', 'Tranh login (thử lại ngay sau 15 giây)');
+
+  final String id;
+  final String label;
+  const LoginConflictMode(this.id, this.label);
+
+  static LoginConflictMode fromId(String? id) => values.firstWhere(
+        (m) => m.id == id,
+        orElse: () => LoginConflictMode.yieldPlayer,
+      );
+}
+
+class TaskStepLog {
+  final String task;
+  final String outcome;
+  final int confirmedAttempts;
+  final String note;
+
+  const TaskStepLog({
+    required this.task,
+    required this.outcome,
+    this.confirmedAttempts = 0,
+    this.note = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'task': task,
+        'outcome': outcome,
+        'confirmedAttempts': confirmedAttempts,
+        if (note.isNotEmpty) 'note': note,
+      };
+
+  factory TaskStepLog.fromJson(Map<String, dynamic> json) => TaskStepLog(
+        task: json['task'] as String? ?? '',
+        outcome: json['outcome'] as String? ?? 'uncertain',
+        confirmedAttempts: json['confirmedAttempts'] as int? ?? 0,
+        note: json['note'] as String? ?? '',
+      );
+}
+
+class RunLogEntry {
+  final int timestampMs;
+  final String username;
+  final int server;
+  final String status;
+  final List<TaskStepLog> steps;
+
+  const RunLogEntry({
+    required this.timestampMs,
+    required this.username,
+    required this.server,
+    required this.status,
+    this.steps = const [],
+  });
+
+  String get serverCode => 'VNM-S$server';
+
+  Map<String, dynamic> toJson() => {
+        'timestampMs': timestampMs,
+        'username': username,
+        'server': server,
+        'status': status,
+        'steps': steps.map((s) => s.toJson()).toList(),
+      };
+
+  factory RunLogEntry.fromJson(Map<String, dynamic> json) => RunLogEntry(
+        timestampMs: json['timestampMs'] as int? ?? 0,
+        username: json['username'] as String? ?? '',
+        server: json['server'] as int? ?? 0,
+        status: json['status'] as String? ?? '',
+        steps: ((json['steps'] as List?) ?? const [])
+            .map((e) => TaskStepLog.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+      );
+}
+
+class SeatSearchEntry {
+  final int timestampMs;
+  final String query;
+  final String result;
+
+  const SeatSearchEntry({
+    required this.timestampMs,
+    required this.query,
+    required this.result,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'timestampMs': timestampMs,
+        'query': query,
+        'result': result,
+      };
+
+  factory SeatSearchEntry.fromJson(Map<String, dynamic> json) => SeatSearchEntry(
+        timestampMs: json['timestampMs'] as int? ?? 0,
+        query: json['query'] as String? ?? '',
+        result: json['result'] as String? ?? '',
+      );
+}
+
 enum PrisonMode {
   everyDayFull('every_day_full', '1 ngày 1 lần (đánh hết danh vọng)'),
   everyTwoDaysFull('every_two_days_full', '2 ngày 1 lần (Ngày 1 nghỉ · Ngày 2 đánh hết)'),
@@ -21,9 +123,10 @@ enum PrisonMode {
 }
 
 enum PhuEstateLevel {
-  level1(1, 'Phủ đệ cấp 1'),
-  level2(2, 'Phủ đệ cấp 2'),
-  level3(3, 'Phủ đệ cấp 3');
+  level1(1, 'Phủ Đệ cấp 1'),
+  level2(2, 'Phủ Đệ cấp 2'),
+  level3(3, 'Phủ Đệ cấp 3'),
+  level4(4, 'Phủ Đệ cấp 4');
 
   final int level;
   final String label;
@@ -31,14 +134,14 @@ enum PhuEstateLevel {
 
   static PhuEstateLevel fromLevel(int? level) => PhuEstateLevel.values.firstWhere(
         (v) => v.level == level,
-        orElse: () => PhuEstateLevel.level1,
+        orElse: () => PhuEstateLevel.level4,
       );
 }
 
 enum InstituteBranch {
-  quan('quan', 'Quan', 'Quan viện'),
-  thu('thu', 'Thư', 'Thư viện'),
-  thuong('thuong', 'Thương', 'Thương viện');
+  quan('quan', 'Quan', 'Quan Viện'),
+  thu('thu', 'Thư', 'Thư Viện'),
+  thuong('thuong', 'Thương', 'Thương Viện');
 
   final String id;
   final String shortLabel;
@@ -47,6 +150,8 @@ enum InstituteBranch {
 }
 
 enum InstituteLevel {
+  level1(1, 'cấp 1'),
+  level2(2, 'cấp 2'),
   level3(3, 'cấp 3'),
   level4(4, 'cấp 4'),
   level5(5, 'cấp 5'),
@@ -60,7 +165,7 @@ enum InstituteLevel {
 
   static InstituteLevel fromLevel(int? level) => InstituteLevel.values.firstWhere(
         (v) => v.level == level,
-        orElse: () => InstituteLevel.level3,
+        orElse: () => InstituteLevel.level6,
       );
 }
 
@@ -69,11 +174,14 @@ class AutoSitPhuConfig {
   final List<String> accounts;
 
   const AutoSitPhuConfig({
-    this.level = PhuEstateLevel.level1,
+    this.level = PhuEstateLevel.level4,
     this.accounts = const [],
   });
 
+  /// If [accounts] is empty, applies to every selected account.
+  /// Otherwise applies only to accounts listed in [accounts].
   bool matchesAccount(AccountProfile profile) {
+    if (accounts.isEmpty) return true;
     final target = profile.username.trim().toLowerCase();
     if (target.isEmpty) return false;
     return accounts.any((a) => a.trim().toLowerCase() == target);
@@ -105,15 +213,19 @@ class InstituteSeatBranchConfig {
   final bool enabled;
   final InstituteLevel level;
   final List<String> accounts;
+  final int retainersPerSeat;
 
   const InstituteSeatBranchConfig({
     this.enabled = false,
-    this.level = InstituteLevel.level3,
+    this.level = InstituteLevel.level6,
     this.accounts = const [],
+    this.retainersPerSeat = 1,
   });
 
+  /// When [enabled] is true and [accounts] is empty, applies to every selected account.
   bool matchesAccount(AccountProfile profile) {
     if (!enabled) return false;
+    if (accounts.isEmpty) return true;
     final target = profile.username.trim().toLowerCase();
     if (target.isEmpty) return false;
     return accounts.any((a) => a.trim().toLowerCase() == target);
@@ -123,24 +235,32 @@ class InstituteSeatBranchConfig {
     bool? enabled,
     InstituteLevel? level,
     List<String>? accounts,
+    int? retainersPerSeat,
   }) => InstituteSeatBranchConfig(
         enabled: enabled ?? this.enabled,
         level: level ?? this.level,
         accounts: accounts ?? this.accounts,
+        retainersPerSeat: retainersPerSeat ?? this.retainersPerSeat,
       );
 
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
         'level': level.level,
         'accounts': accounts,
+        'retainersPerSeat': retainersPerSeat,
       };
 
   factory InstituteSeatBranchConfig.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const InstituteSeatBranchConfig();
+    final rawRetainers = json['retainersPerSeat'];
     return InstituteSeatBranchConfig(
       enabled: json['enabled'] as bool? ?? false,
       level: InstituteLevel.fromLevel(json['level'] as int?),
       accounts: List<String>.from((json['accounts'] as List?) ?? const []),
+      retainersPerSeat:
+          rawRetainers is int && rawRetainers >= 1 && rawRetainers <= 5
+              ? rawRetainers
+              : 1,
     );
   }
 }
@@ -286,6 +406,8 @@ typedef TaskExecution = ({TaskOutcome outcome, int confirmedAttempts});
 
 class AutoScheduler {
   static const storageKey = 'auto_scheduler_v1';
+  static const maxRunLogs = 100;
+  static const maxSeatSearchHistory = 30;
   static const configurableLimits = {'Thông thương', 'Thảo phạt'};
   static const dailyLimits = <String, int?>{
     'Binh khố': 3,
@@ -302,11 +424,15 @@ class AutoScheduler {
   final Map<String, String> interrupted = {};
   final Map<String, Set<String>> noFreeAttempts = {};
   PrisonMode prisonMode = PrisonMode.everyDayFull;
+  LoginConflictMode loginConflictMode = LoginConflictMode.yieldPlayer;
+  int conflictWaitMinutes = 60;
   // Per-profile cycle tracking: { 'day1': 'yyyy-MM-dd', 'doneDay': 'yyyy-MM-dd', 'forceDay2': bool }
   final Map<String, Map<String, dynamic>> prisonCycle = {};
   AutoSitPhuConfig sitPhuConfig = const AutoSitPhuConfig();
   AutoSitInstitutesConfig sitInstitutesConfig = const AutoSitInstitutesConfig();
   NhatKyConfig nhatKyConfig = const NhatKyConfig();
+  final List<RunLogEntry> runLogs = [];
+  final List<SeatSearchEntry> seatSearchHistory = [];
   bool running = false;
   bool _busy = false;
   String? activeProfile;
@@ -320,14 +446,21 @@ class AutoScheduler {
     final raw = prefs.getString(storageKey);
     if (raw == null) return;
     final data = jsonDecode(raw) as Map<String, dynamic>;
-    blockedUntil.addAll(Map<String, int>.from(data['blocked'] as Map));
-    confirmedAttempts.addAll(
-      ((data['confirmedAttempts'] as Map?) ?? const {}).map(
-        (key, value) =>
-            MapEntry(key as String, Map<String, int>.from(value as Map)),
-      ),
-    );
-    interrupted.addAll(Map<String, String>.from(data['interrupted'] as Map));
+    blockedUntil
+      ..clear()
+      ..addAll(Map<String, int>.from((data['blocked'] as Map?) ?? const {}));
+    confirmedAttempts
+      ..clear()
+      ..addAll(
+        ((data['confirmedAttempts'] as Map?) ?? const {}).map(
+          (key, value) =>
+              MapEntry(key as String, Map<String, int>.from(value as Map)),
+        ),
+      );
+    interrupted
+      ..clear()
+      ..addAll(Map<String, String>.from((data['interrupted'] as Map?) ?? const {}));
+    _dailyProgress.clear();
     final daily = (data['dailyProgress'] as Map?) ?? const {};
     for (final entry in daily.entries) {
       final value = entry.value as Map;
@@ -337,12 +470,21 @@ class AutoScheduler {
         exhausted: value['exhausted'] as bool,
       );
     }
-    noFreeAttempts.addAll(
-      ((data['noFreeAttempts'] as Map?) ?? const {}).map(
-        (key, value) => MapEntry(key as String, Set<String>.from(value as List)),
-      ),
-    );
+    noFreeAttempts
+      ..clear()
+      ..addAll(
+        ((data['noFreeAttempts'] as Map?) ?? const {}).map(
+          (key, value) => MapEntry(key as String, Set<String>.from(value as List)),
+        ),
+      );
     prisonMode = PrisonMode.fromId(data['prisonMode'] as String?);
+    loginConflictMode =
+        LoginConflictMode.fromId(data['loginConflictMode'] as String?);
+    final rawWait = data['conflictWaitMinutes'];
+    if (rawWait is int && rawWait >= 1 && rawWait <= 240) {
+      conflictWaitMinutes = rawWait;
+    }
+    prisonCycle.clear();
     final rawCycle = (data['prisonCycle'] as Map?) ?? const {};
     for (final entry in rawCycle.entries) {
       prisonCycle[entry.key as String] = Map<String, dynamic>.from(entry.value as Map);
@@ -362,6 +504,20 @@ class AutoScheduler {
           ? Map<String, dynamic>.from(data['nhatKyConfig'] as Map)
           : null,
     );
+    runLogs
+      ..clear()
+      ..addAll(
+        ((data['runLogs'] as List?) ?? const []).map(
+          (e) => RunLogEntry.fromJson(Map<String, dynamic>.from(e as Map)),
+        ),
+      );
+    seatSearchHistory
+      ..clear()
+      ..addAll(
+        ((data['seatSearchHistory'] as List?) ?? const []).map(
+          (e) => SeatSearchEntry.fromJson(Map<String, dynamic>.from(e as Map)),
+        ),
+      );
   }
 
   Future<void> save() async {
@@ -377,12 +533,51 @@ class AutoScheduler {
       'interrupted': interrupted,
       'noFreeAttempts': noFreeAttempts.map((k, v) => MapEntry(k, v.toList())),
       'prisonMode': prisonMode.id,
+      'loginConflictMode': loginConflictMode.id,
+      'conflictWaitMinutes': conflictWaitMinutes,
       'prisonCycle': prisonCycle,
       'sitPhuConfig': sitPhuConfig.toJson(),
       'sitInstitutesConfig': sitInstitutesConfig.toJson(),
       'nhatKyConfig': nhatKyConfig.toJson(),
+      'runLogs': runLogs.take(maxRunLogs).map((e) => e.toJson()).toList(),
+      'seatSearchHistory': seatSearchHistory
+          .take(maxSeatSearchHistory)
+          .map((e) => e.toJson())
+          .toList(),
     }));
     if (!ok) throw StateError('Cannot save progress');
+  }
+
+  Future<void> recordSeatSearch(String query, String result) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) return;
+    seatSearchHistory.insert(
+      0,
+      SeatSearchEntry(
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        query: cleanQuery,
+        result: result,
+      ),
+    );
+    if (seatSearchHistory.length > maxSeatSearchHistory) {
+      seatSearchHistory.removeRange(
+        maxSeatSearchHistory,
+        seatSearchHistory.length,
+      );
+    }
+    await save();
+  }
+
+  Future<void> clearBlock(AccountProfile p) async {
+    blockedUntil.remove(p.username);
+    await save();
+  }
+
+  void _appendRunLog(RunLogEntry entry) {
+    runLogs.insert(0, entry);
+    if (runLogs.length > maxRunLogs) {
+      runLogs.removeRange(maxRunLogs, runLogs.length);
+    }
   }
 
   static String dayString(DateTime dt) {
@@ -515,9 +710,23 @@ class AutoScheduler {
           if (!running) break;
           if (remaining(p) > Duration.zero) continue;
           final id = key(p);
+          final steps = <TaskStepLog>[];
+          final startedAt = DateTime.now().millisecondsSinceEpoch;
           activeProfile = id; activeTask = null; status = 'Login'; onUpdate();
           final result = await login(p);
           if (result == TaskOutcome.duplicateLogin) {
+            steps.add(const TaskStepLog(
+              task: 'Đăng nhập',
+              outcome: 'duplicateLogin',
+              note: 'Bị đăng nhập trùng từ thiết bị khác',
+            ));
+            _appendRunLog(RunLogEntry(
+              timestampMs: startedAt,
+              username: p.username,
+              server: p.server,
+              status: 'Đăng nhập trùng',
+              steps: steps,
+            ));
             await _block(p); onUpdate(); continue;
           }
           if (!running) break;
@@ -525,10 +734,25 @@ class AutoScheduler {
             checkedThisRun.putIfAbsent(id, () => <String>{}).addAll(selectedTasks);
             skippedAnyTask = true;
             skippedReasons.add('${p.username} (Đăng nhập)');
+            steps.add(const TaskStepLog(
+              task: 'Đăng nhập',
+              outcome: 'uncertain',
+              note: 'Không hoàn tất đăng nhập',
+            ));
+            _appendRunLog(RunLogEntry(
+              timestampMs: startedAt,
+              username: p.username,
+              server: p.server,
+              status: 'Lỗi đăng nhập',
+              steps: steps,
+            ));
+            await save();
             await recoverAfterFailure?.call();
             onUpdate();
             continue;
           }
+          var profileDuplicateLogin = false;
+          var profileHadError = false;
           for (final task in selectedTasks) {
             if (!running) break;
             if (!hasPendingTask(p, task)) continue;
@@ -545,12 +769,17 @@ class AutoScheduler {
             final limit = configurableLimits.contains(task)
                 ? limits[task]
                 : dailyLimits[task];
-            final remaining = limit == null ? null : limit - doneToday;
-            final execution = await execute(p, task, remaining);
+            final remainingAttempts = limit == null ? null : limit - doneToday;
+            final execution = await execute(p, task, remainingAttempts);
             final outcome = execution.outcome;
             if (execution.confirmedAttempts < 0) {
               throw ArgumentError.value(execution.confirmedAttempts, 'confirmedAttempts');
             }
+            steps.add(TaskStepLog(
+              task: task,
+              outcome: outcome.name,
+              confirmedAttempts: execution.confirmedAttempts,
+            ));
             if (day != null && verifiedGameDay?.call(p) == day) {
               final dailyKey = jsonEncode([id, task]);
               final previous = _dailyProgress[dailyKey];
@@ -572,6 +801,7 @@ class AutoScheduler {
               onUpdate();
             }
             if (outcome == TaskOutcome.duplicateLogin) {
+              profileDuplicateLogin = true;
               await _block(p); onUpdate(); break;
             }
             if (!running) break;
@@ -586,6 +816,7 @@ class AutoScheduler {
               await save();
               onUpdate();
             } else {
+              profileHadError = true;
               checkedThisRun.putIfAbsent(id, () => <String>{}).add(task);
               skippedAnyTask = true;
               skippedReasons.add('${p.username} · $task');
@@ -602,6 +833,24 @@ class AutoScheduler {
               }
             }
           }
+          if (steps.isNotEmpty) {
+            final okCount = steps.where((s) => s.outcome == 'completed').length;
+            final summary = profileDuplicateLogin
+                ? 'Đăng nhập trùng'
+                : !running
+                    ? 'Đã dừng ($okCount/${steps.length})'
+                    : profileHadError
+                        ? 'Hoàn tất có bỏ qua ($okCount/${steps.length})'
+                        : 'Hoàn tất ($okCount/${steps.length})';
+            _appendRunLog(RunLogEntry(
+              timestampMs: startedAt,
+              username: p.username,
+              server: p.server,
+              status: summary,
+              steps: steps,
+            ));
+            await save();
+          }
         }
       }
     } catch (_) {
@@ -614,8 +863,14 @@ class AutoScheduler {
   }
 
   Future<void> _block(AccountProfile p) async {
-    blockedUntil[p.username] = DateTime.now().add(const Duration(minutes: 60)).millisecondsSinceEpoch;
-    status = 'Duplicate login - waiting 60 minutes';
+    final waitDuration = loginConflictMode == LoginConflictMode.compete
+        ? const Duration(seconds: 15)
+        : Duration(minutes: conflictWaitMinutes);
+    blockedUntil[p.username] =
+        DateTime.now().add(waitDuration).millisecondsSinceEpoch;
+    status = loginConflictMode == LoginConflictMode.compete
+        ? 'Duplicate login - retrying in 15 seconds'
+        : 'Duplicate login - waiting $conflictWaitMinutes minutes';
     await save();
   }
 }

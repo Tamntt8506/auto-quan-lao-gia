@@ -277,6 +277,12 @@ class FloatingOverlayService : Service() {
                 refreshUi()
                 return
             }
+            if (AutoAccessibilityService.instance == null) {
+                currentStatusText = "Trợ năng đang tắt! Bấm 'Mở App' để bật lại."
+                setExpanded(true)
+                refreshUi()
+                return
+            }
             currentStatusText = "Đang tìm vị trí: $query..."
             refreshUi()
             val cmd = "find_seat:$query"
@@ -342,8 +348,16 @@ class FloatingOverlayService : Service() {
                 if (now - lastActionAtMs < 500L) return@setOnClickListener
                 lastActionAtMs = now
                 val cmd = if (currentAutoRunning) "stop" else "start"
+                if (cmd == "start" && AutoAccessibilityService.instance == null) {
+                    currentStatusText = "Trợ năng đang tắt! Bấm 'Mở App' để bật lại."
+                    setExpanded(true)
+                    refreshUi()
+                    return@setOnClickListener
+                }
                 if (cmd == "start") {
+                    currentStatusText = "Đang khởi động AUTO..."
                     setExpanded(false)
+                    refreshUi()
                 }
                 val listener = commandListener
                 if (listener != null) {

@@ -2572,35 +2572,60 @@ void main() {
     expect(res.confirmedAttempts, 1);
   });
 
-  test('sitQuanPhuEstate skips unconfigured account and sits empty Phủ đệ cấp 2 for configured account', () async {
+  test('sitQuanPhuEstate skips unconfigured account and sits empty Phủ Đệ cấp 4 via real dropdown and modal', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var step = 0;
     Map<String, Object> label(String text, int x, int y) => {
       'text': text,
-      'left': x - 60,
-      'right': x + 60,
+      'left': x - 40,
+      'right': x + 40,
       'top': y - 12,
       'bottom': y + 12,
     };
     messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
       if (call.method == 'scanGame') {
         return switch (step) {
-          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
-          1 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550), label('Sứ Tiết Quan Phủ', 360, 720)],
+          0 => [
+            label('Quan Phủ', 360, 108),
+            label('Phủ hiện tại: Không có Phủ Đệ', 520, 175),
+            label('Tử Cấm Thành', 580, 286),
+            label('[府邸Tranh đoạt] khí thế khôi hoằng', 360, 1545),
+          ],
+          1 => [
+            label('Quan Phủ', 360, 108),
+            label('Phủ Đệ cấp 1', 580, 485),
+            label('Phủ Đệ cấp 4', 580, 630),
+            label('Vượt qua số tầng', 580, 678),
+          ],
           2 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 2/3', 180, 200),
-            label('Phủ đệ cấp 2', 220, 620),
-            label('Trống', 540, 620),
+            label('Quan Phủ', 360, 108),
+            label('Phủ hiện tại: Không có Phủ Đệ', 520, 175),
+            label('Phủ Đệ cấp 4', 580, 286),
+            // Row 563 is empty (all 4 columns have no nameplate text).
+            label('563', 16, 610),
+            // Row 564 col 2 occupied.
+            label('564', 16, 760),
+            label('K quang Hưng', 265, 790),
+            label('[府邸Tranh đoạt] thành công', 360, 1545),
           ],
           3 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 1/3', 180, 200),
-            label('Phủ đệ cấp 2', 220, 620),
-            label('Đang ngồi', 540, 620),
+            label('Phủ Đệ Cấp 4', 360, 315),
+            label('Không có ai chiến lĩnh', 360, 912),
+            label('Cướp đoạt', 360, 1185),
+            label('Số lần cướp đoạt còn lại: 3/3', 360, 1245),
           ],
-          4 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          4 => [
+            label('Phủ Đệ Cấp 4', 360, 315),
+            label('Người Chiếm Lĩnh', 360, 815),
+            label('Gia Hân(S552)', 360, 912),
+            label('Hiệu quả Phủ: mỗi 1 giờ hồi phục 20', 360, 1080),
+          ],
+          5 => [
+            label('Quan Phủ', 360, 108),
+            label('Phủ hiện tại: Phủ Đệ cấp 4', 520, 175),
+          ],
+          6 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
           _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
         };
       }
@@ -2613,7 +2638,7 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
 
     const config = AutoSitPhuConfig(
-      level: PhuEstateLevel.level2,
+      level: PhuEstateLevel.level4,
       accounts: ['sophandoianh'],
     );
     final skipped = await GameEngine().sitQuanPhuEstate(
@@ -2625,10 +2650,10 @@ void main() {
     expect(skipped.confirmedAttempts, 0);
 
     final sat = await GameEngine().sitQuanPhuEstate(
-      profile: const AccountProfile(username: 'sophandoianh', server: 1),
+      profile: const AccountProfile(username: 'sophandoianh', server: 552),
       config: config,
       tapGameBack: () async {
-        step = 4;
+        step = 6;
         return true;
       },
     );
@@ -2636,51 +2661,80 @@ void main() {
     expect(sat.confirmedAttempts, 1);
   });
 
-  test('sitQuanPhuInstitutes sits matching Quan/Thư/Thương institute levels', () async {
+  test('sitQuanPhuInstitutes sits empty Thương Viện cấp 6 via real dropdown, dispatch, and no-buff confirm', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var step = 0;
     Map<String, Object> label(String text, int x, int y) => {
       'text': text,
-      'left': x - 60,
-      'right': x + 60,
+      'left': x - 40,
+      'right': x + 40,
       'top': y - 12,
       'bottom': y + 12,
     };
     messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
       if (call.method == 'scanGame') {
         return switch (step) {
-          0 => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
-          1 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550), label('Sứ Tiết Quan Phủ', 360, 720)],
+          0 => [
+            label('Quan Phủ', 360, 108),
+            label('Thương Viện', 245, 1418),
+            label('Thư Viện', 385, 1418),
+            label('Quan Viện', 525, 1418),
+          ],
+          1 => [
+            label('Thương Viện', 360, 108),
+            label('Tiền Trang', 580, 286),
+            label('Lực hành động: 480/480', 180, 200),
+          ],
           2 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 2/3', 180, 200),
-            label('Quan', 160, 320),
-            label('Thư', 360, 320),
-            label('Thương', 560, 320),
-            label('Quan viện cấp 5', 220, 620),
-            label('Trống', 540, 620),
+            label('Thương Viện', 360, 108),
+            label('Thương Viện cấp 1', 580, 380),
+            label('Thương Viện cấp 6', 580, 607),
+            label('Vượt qua số tầng', 580, 665),
           ],
           3 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 1/3', 180, 200),
-            label('Quan viện cấp 5', 220, 620),
-            label('Đang ngồi', 540, 620),
-            label('Thư', 360, 320),
+            label('Thương Viện', 360, 108),
+            label('Thương Viện cấp 6', 580, 286),
+            label('791', 16, 875),
           ],
           4 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 1/3', 180, 200),
-            label('Thư viện cấp 4', 220, 620),
-            label('Ngồi', 540, 620),
+            label('Thương Viện Cấp 6', 360, 315),
+            label('Không có ai chiến lĩnh', 360, 912),
+            label('Cướp đoạt', 360, 1212),
+            label('Tiêu hao lực hành động: 480/25', 360, 1265),
           ],
           5 => [
-            label('Sứ Tiết Quan Phủ', 360, 100),
-            label('Lượt ngồi: 0/3', 180, 200),
-            label('Thư viện cấp 4', 220, 620),
-            label('Đang ngồi', 540, 620),
+            label('Phái của tôi', 360, 325),
+            label('Môn khách có thể phái: 31/32', 200, 385),
+            label('Phái', 560, 816),
+            label('Xác nhận phái', 195, 1356),
+            label('Hủy', 525, 1356),
           ],
-          6 => [label('Về Phủ', 665, 110), label('Kinh Thành', 295, 1550)],
+          6 => [
+            label('Phái của tôi', 360, 325),
+            label('Xác nhận phái', 195, 1356),
+            label('Hủy', 525, 1356),
+          ],
+          7 => [
+            label('Ngài chưa mua Buff chiến đấu, có muốn tiếp tục cướp đoạt?', 360, 800),
+            label('Xác nhận', 215, 916),
+            label('Hủy', 505, 916),
+          ],
+          8 => [
+            label('Thương Viện Cấp 6', 360, 315),
+            label('Người Chiếm Lĩnh', 360, 825),
+            label('Gia Hân(S552)', 360, 915),
+            label('Thời gian thu thập còn lại: 03:59:57', 360, 1165),
+          ],
+          9 => [
+            label('Thương Viện', 360, 108),
+            label('Lực hành động: 455/480', 180, 200),
+          ],
+          10 => [
+            label('Quan Phủ', 360, 108),
+            label('Thương Viện', 245, 1418),
+            label('Quan Viện', 525, 1418),
+          ],
           _ => [label('Xuất Phủ', 665, 110), label('Phủ Trạch', 160, 1550)],
         };
       }
@@ -2693,32 +2747,22 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
 
     const config = AutoSitInstitutesConfig(
-      quan: InstituteSeatBranchConfig(
-        enabled: true,
-        level: InstituteLevel.level5,
-        accounts: ['sophandoianh'],
-      ),
-      thu: InstituteSeatBranchConfig(
-        enabled: true,
-        level: InstituteLevel.level4,
-        accounts: ['sophandoianh'],
-      ),
       thuong: InstituteSeatBranchConfig(
-        enabled: false,
+        enabled: true,
         level: InstituteLevel.level6,
-        accounts: ['sophandoianh'],
+        accounts: [],
       ),
     );
     final res = await GameEngine().sitQuanPhuInstitutes(
-      profile: const AccountProfile(username: 'sophandoianh', server: 1),
+      profile: const AccountProfile(username: 'sophandoianh', server: 552),
       config: config,
       tapGameBack: () async {
-        step = 6;
+        step = 11;
         return true;
       },
     );
     expect(res.outcome, TaskOutcome.completed);
-    expect(res.confirmedAttempts, 2);
+    expect(res.confirmedAttempts, 1);
   });
 
   testWidgets('Task list includes Trưng thu quan phủ, Tự ngồi phủ, and Tự ngồi quan/thư/thương', (tester) async {

@@ -2948,36 +2948,27 @@ class GameEngine {
           containsText(item.text, 'lực hành động')) &&
       !_isEstateHome(screen);
 
-  bool _hasQuanPhuSpendGuard(List<GameText> screen) => screen.any((item) {
-        final t = foldVietnamese(item.text);
-        return t.contains('nguyen bao') ||
-            t.contains('knb') ||
-            t.contains('khieu chien') ||
-            t.contains('tranh doat') ||
-            t.contains('doat cho') ||
-            t.contains('tang toc') ||
-            t.contains('mua luot');
-      });
-
-  int? _quanPhuRemainingTurns(List<GameText> screen) {
-    if (screen.any((item) {
-      final t = foldVietnamese(item.text);
-      return t.contains('het luot') || t.contains('khong du luot');
-    })) {
-      return 0;
-    }
-    final pattern = RegExp(
-      r'(?:luot\s*ngoi|so\s*luot|luot\s*con\s*lai)\s*:?\s*([0-9]+)\s*/\s*([0-9]+)',
+  bool _hasQuanPhuSpendGuard(List<GameText> screen) {
+    final maxY = screen.isEmpty
+        ? 1610.0
+        : screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+    final tickerFloorY = maxY > 1200 ? maxY * 0.88 : 1420.0;
+    // Ignore the free "Ngài chưa mua Buff chiến đấu, có muốn tiếp tục cướp đoạt?" dialog.
+    final isNoBuffPrompt = screen.any(
+      (i) => containsText(i.text, 'chua mua buff chien dau'),
     );
-    for (final item in screen) {
-      final match = pattern.firstMatch(foldVietnamese(item.text));
-      if (match != null) {
-        final current = int.parse(match.group(1)!);
-        final maximum = int.parse(match.group(2)!);
-        if (maximum > 0 && current <= maximum) return current;
-      }
-    }
-    return null;
+    if (isNoBuffPrompt) return false;
+    return screen.any((item) {
+      // Ignore bottom world chat marquee (which contains "[府邸Tranh đoạt]").
+      if (item.y >= tickerFloorY) return false;
+      final t = foldVietnamese(item.text);
+      return t.contains('nguyen bao') ||
+          t.contains('knb') ||
+          t.contains('tang toc') ||
+          t.contains('mua luot') ||
+          t.contains('bo sung luc hanh dong') ||
+          t.contains('dan hanh quan');
+    });
   }
 
   Future<List<GameText>> _openQuanPhuEnvoy() async {
@@ -3066,6 +3057,7 @@ class GameEngine {
         final candidates = <({double x, double y})>[
           pt,
           (x: pt.x, y: pt.y + 70),
+          (x: pt.x, y: pt.y - 50),
         ];
         for (final cand in candidates) {
           if (cancelled || !await gameGesture(cand.x, cand.y)) continue;
@@ -3075,6 +3067,10 @@ class GameEngine {
           );
           if (opened.isNotEmpty) return opened;
         }
+      }
+      // Sứ Tiết Quan Phủ lives inside Phủ Trạch, not Kinh Thành; do not wander out of Phủ Trạch.
+      if (!_hasLabels(screen, ['Về Phủ', 'Kinh Thành'])) {
+        return [];
       }
     }
 
@@ -3204,160 +3200,171 @@ class GameEngine {
     );
   }
 
-  /// Shared seat-claim helper for both `Tự ngồi phủ` and `Tự ngồi quan/thư/thương`.
-  Future<({bool seated, bool error})> _sitAvailableQuanPhuTarget(
-    List<GameText> initialScreen, {
-    required String targetLabel,
-    List<String> branchTabs = const [],
-  }) async {
-    var screen = initialScreen;
-    if (branchTabs.isNotEmpty) {
-      final hasTargetAlready = screen.any(
-        (i) => matchesText(i.text, targetLabel) || containsText(i.text, targetLabel),
+  ({double width, double height}) _quanPhuBounds(List<GameText> items) {
+    if (items.isEmpty) return (width: 720.0, height: 1610.0);
+    final maxR = items.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+    final maxY = items.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+    return (
+      width: maxR > 540 ? (maxR * 1.02).clamp(720.0, 1440.0) : 720.0,
+      height: maxY > 1200 ? (maxY * 1.025).clamp(1600.0, 3200.0) : 1610.0,
+    );
+  }
+
+  /// Opens the top-right tier dropdown in Quan Phủ / Quan / Thư / Thương and selects [tierLabel].
+  Future<List<GameText>> _selectQuanPhuTier(
+    List<GameText> currentScreen,
+    String tierLabel,
+  ) async {
+    final b = _quanPhuBounds(currentScreen);
+    for (final ddTap in [
+      (x: b.width * 0.955, y: b.height * 0.178),
+      (x: b.width * 0.84, y: b.height * 0.178),
+    ]) {
+      if (cancelled) return [];
+      if (!await gameGesture(ddTap.x, ddTap.y)) continue;
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      final ddScreen = await _waitForScreen(
+        (items) =>
+            _hasLabels(items, ['Vượt qua số tầng']) ||
+            items.where((i) => containsText(i.text, 'cấp ')).length >= 2,
+        timeout: const Duration(seconds: 3),
       );
-      if (!hasTargetAlready) {
-        final tabMatches = screen.where((i) =>
-            branchTabs.any((tab) => matchesText(i.text, tab))).toList();
-        if (tabMatches.isEmpty) {
-          return (seated: false, error: false);
-        }
-        if (!await gameGesture(tabMatches.first.x, tabMatches.first.y)) {
-          return (seated: false, error: true);
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 450));
-        screen = await _waitForScreen(_isQuanPhuScreen);
-        if (screen.isEmpty) return (seated: false, error: true);
+      if (ddScreen.isEmpty) continue;
+      final b2 = _quanPhuBounds(ddScreen);
+      final ddItems = ddScreen.where((item) {
+        return item.x >= b2.width * 0.58 &&
+            item.y >= b2.height * 0.18 &&
+            item.y <= b2.height * 0.65;
+      }).toList();
+      final matches = ddItems
+          .where((i) =>
+              matchesText(i.text, tierLabel) || containsText(i.text, tierLabel))
+          .toList();
+      debugPrint('[TLQLG_QP] selectTier=$tierLabel ddItems=${ddItems.length} matches=${matches.length}');
+      if (matches.isEmpty) {
+        // Close dropdown safely on non-interactive title banner.
+        await gameGesture(b2.width * 0.50, b2.height * 0.068);
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        return [];
+      }
+      if (!await gameGesture(matches.first.x, matches.first.y)) return [];
+      await Future<void>.delayed(const Duration(milliseconds: 950));
+      return _waitForScreen(_isQuanPhuScreen, timeout: const Duration(seconds: 4));
+    }
+    return [];
+  }
+
+  /// Finds empty cells in the 4-column Quan Phủ / Institute grid using left-margin row numbers
+  /// (with regular-grid fallback when ML Kit misses tiny margin digits) and absence of OCR
+  /// player nameplates / timers in each cell.
+  List<({int row, int col, double x, double y})> _findEmptyQuanPhuGridCells(
+    List<GameText> screen, {
+    required bool isFirstViewportAfterTierJump,
+    required bool isInstitute,
+  }) {
+    final b = _quanPhuBounds(screen);
+    final minRowY = isFirstViewportAfterTierJump
+        ? b.height * 0.35
+        : b.height * 0.23;
+    final maxRowY = isInstitute ? b.height * 0.82 : b.height * 0.80;
+
+    final rowMarkers = <({int row, double y})>[];
+    for (final item in screen) {
+      if (item.x > b.width * 0.10) continue;
+      if (item.y < minRowY || item.y > maxRowY) continue;
+      final n = int.tryParse(item.text.trim());
+      if (n != null && n >= 2 && n <= 9999) {
+        rowMarkers.add((row: n, y: item.y));
+      }
+    }
+    rowMarkers.sort((a, b) => a.y.compareTo(b.y));
+
+    // When ML Kit misses tiny grey margin row numbers (common on dark stone borders),
+    // synthesize candidate rows along the fixed 4-column grid cadence (~0.094 * H per row).
+    if (rowMarkers.isEmpty) {
+      final fallbackFracs = isFirstViewportAfterTierJump
+          ? const [0.45, 0.545, 0.64, 0.735]
+          : const [0.30, 0.42, 0.54, 0.66, 0.76];
+      for (var i = 0; i < fallbackFracs.length; i++) {
+        rowMarkers.add((row: 100 + i, y: b.height * fallbackFracs[i]));
       }
     }
 
-    final remaining = _quanPhuRemainingTurns(screen);
-    if (remaining == 0) {
-      return (seated: false, error: false);
-    }
+    final colFracs = isInstitute
+        ? const [0.155, 0.382, 0.625, 0.855]
+        : const [0.153, 0.368, 0.632, 0.854];
 
-    final targets = screen.where((item) =>
-        matchesText(item.text, targetLabel) ||
-        containsText(item.text, targetLabel)).toList()
-      ..sort((a, b) => a.y.compareTo(b.y));
-    if (targets.isEmpty) {
-      return (seated: false, error: false);
-    }
+    final emptyCells = <({int row, int col, double x, double y})>[];
+    for (final marker in rowMarkers) {
+      for (var c = 0; c < colFracs.length; c++) {
+        final cx = b.width * colFracs[c];
+        final cy = marker.y;
+        // Avoid tapping the floating "+" action button at bottom-right in institutes.
+        if (isInstitute && c == 3 && cy > b.height * 0.78) continue;
+        // Avoid tapping near the top-right dropdown box.
+        if (c == 3 && cy < b.height * 0.25) continue;
 
-    bool isNearTarget(GameText item, GameText anchor) =>
-        (item.y - anchor.y).abs() <= 6 * anchor.height.clamp(16.0, 48.0);
-
-    bool isOccupiedStatus(GameText item) {
-      final t = foldVietnamese(item.text);
-      return t.contains('dang ngoi') ||
-          t.contains('roi cho') ||
-          t.contains('da ngoi') ||
-          RegExp(r'[0-9]{2}:[0-9]{2}:[0-9]{2}').hasMatch(t);
-    }
-
-    bool isEmptySeatAction(GameText item) {
-      final t = foldVietnamese(item.text);
-      return t == 'trong' ||
-          t == 'cho trong' ||
-          t == 'ngoi' ||
-          t == 'vao cho' ||
-          t == 'ngoi phu';
-    }
-
-    for (final target in targets) {
-      final nearby = screen.where((item) => isNearTarget(item, target)).toList();
-      if (nearby.any(isOccupiedStatus)) {
-        // Already seated on this tier/branch.
-        return (seated: false, error: false);
-      }
-      final emptyAction = nearby.where(isEmptySeatAction).toList()
-        ..sort((a, b) => a.x.compareTo(b.x));
-      if (emptyAction.isEmpty) {
-        // Check if tapping the tier card opens a room list with empty seats.
-        continue;
-      }
-      final btn = emptyAction.first;
-      if (!await gameGesture(btn.x, btn.y)) {
-        return (seated: false, error: true);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 550));
-      final afterTap = await _waitForScreen((items) =>
-          _isQuanPhuScreen(items) ||
-          _hasQuanPhuSpendGuard(items) ||
-          _hasLabels(items, ['Xác nhận', 'Hủy']));
-      if (afterTap.isEmpty) return (seated: false, error: true);
-      if (_hasQuanPhuSpendGuard(afterTap)) {
-        if (_hasLabels(afterTap, ['Hủy'])) {
-          await tapRecognizedText(afterTap, 'Hủy');
-          await Future<void>.delayed(const Duration(milliseconds: 400));
+        final hasOccupantText = screen.any((item) {
+          if (item.x <= b.width * 0.10) return false; // left-margin row number
+          if (matchesText(item.text, 'tlqlg')) return false;
+          if (containsText(item.text, 'cấp ') && item.y < b.height * 0.24) {
+            return false;
+          }
+          final dx = (item.x - cx).abs();
+          final dy = item.y - cy;
+          return dx <= b.width * 0.11 && dy >= -35 && dy <= 105;
+        });
+        if (!hasOccupantText) {
+          emptyCells.add((row: marker.row, col: c + 1, x: cx, y: cy));
         }
-        return (seated: false, error: false);
-      }
-      if (_hasLabels(afterTap, ['Xác nhận', 'Hủy'])) {
-        if (!await tapRecognizedText(afterTap, 'Xác nhận')) {
-          return (seated: false, error: true);
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      }
-      final settled = await _waitForScreen(_isQuanPhuScreen);
-      if (settled.isEmpty) return (seated: false, error: true);
-      final updatedRemaining = _quanPhuRemainingTurns(settled);
-      final confirmed = settled.any((item) =>
-              isNearTarget(item, target) && isOccupiedStatus(item)) ||
-          (remaining != null &&
-              updatedRemaining != null &&
-              updatedRemaining < remaining) ||
-          settled.any((i) => foldVietnamese(i.text).contains('thanh cong'));
-      if (confirmed) {
-        return (seated: true, error: false);
       }
     }
+    debugPrint('[TLQLG_QP] emptyCells=${emptyCells.length} markers=${rowMarkers.length} b=${b.width.round()}x${b.height.round()}');
+    return emptyCells;
+  }
 
-    // Fallback: tap the target row itself if it opens an interior seat list.
-    final firstTarget = targets.first;
-    final hasAnyEmptyInView = screen.any(isEmptySeatAction);
-    if (!hasAnyEmptyInView && !screen.any((i) => isNearTarget(i, firstTarget) && isOccupiedStatus(i))) {
-      if (!await gameGesture(firstTarget.x, firstTarget.y)) {
-        return (seated: false, error: true);
+  bool _isEmptyStrongholdModal(List<GameText> screen) => screen.any((i) {
+        final f = foldVietnamese(i.text);
+        return RegExp(r'khong\s*co\s*ai\s*chie[nm]\s*linh').hasMatch(f);
+      });
+
+  bool _isOccupiedStrongholdModal(List<GameText> screen) => screen.any((i) {
+        final f = foldVietnamese(i.text);
+        return RegExp(r'nguoi\s*chie[nm]\s*linh').hasMatch(f);
+      });
+
+  int? _extractRemainingPlunderCount(List<GameText> screen) {
+    final pattern = RegExp(r'con\s*lai\s*:?\s*([0-9]+)\s*/\s*([0-9]+)');
+    for (final item in screen) {
+      final m = pattern.firstMatch(foldVietnamese(item.text));
+      if (m != null) {
+        return int.tryParse(m.group(1)!);
       }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      final interior = await _waitForScreen((items) =>
-          items.any(isEmptySeatAction) ||
-          items.any(isOccupiedStatus) ||
-          _hasQuanPhuSpendGuard(items));
-      if (interior.isEmpty) return (seated: false, error: false);
-      if (_hasQuanPhuSpendGuard(interior)) {
-        if (_hasLabels(interior, ['Hủy'])) {
-          await tapRecognizedText(interior, 'Hủy');
-        }
-        return (seated: false, error: false);
-      }
-      final emptyBtns = interior.where(isEmptySeatAction).toList()
-        ..sort((a, b) => a.y.compareTo(b.y));
-      if (emptyBtns.isEmpty) return (seated: false, error: false);
-      if (!await gameGesture(emptyBtns.first.x, emptyBtns.first.y)) {
-        return (seated: false, error: true);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      final confirmScreen = await _waitForScreen((items) =>
-          _isQuanPhuScreen(items) ||
-          _hasQuanPhuSpendGuard(items) ||
-          _hasLabels(items, ['Xác nhận', 'Hủy']));
-      if (_hasQuanPhuSpendGuard(confirmScreen)) {
-        if (_hasLabels(confirmScreen, ['Hủy'])) {
-          await tapRecognizedText(confirmScreen, 'Hủy');
-        }
-        return (seated: false, error: false);
-      }
-      if (_hasLabels(confirmScreen, ['Xác nhận', 'Hủy'])) {
-        if (!await tapRecognizedText(confirmScreen, 'Xác nhận')) {
-          return (seated: false, error: true);
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 450));
-      }
-      return (seated: true, error: false);
     }
+    return null;
+  }
 
-    return (seated: false, error: false);
+  ({int current, int cost})? _extractActionPointsCost(List<GameText> screen) {
+    final pattern = RegExp(r'([0-9]+)\s*/\s*([0-9]+)');
+    for (final item in screen) {
+      final f = foldVietnamese(item.text);
+      if (!f.contains('tieu hao') && !f.contains('luc hanh dong')) continue;
+      final m = pattern.firstMatch(f);
+      if (m != null) {
+        final current = int.tryParse(m.group(1)!);
+        final cost = int.tryParse(m.group(2)!);
+        if (current != null && cost != null) {
+          return (current: current, cost: cost);
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _closeStrongholdModal(List<GameText> modalScreen) async {
+    final b = _quanPhuBounds(modalScreen);
+    await gameGesture(b.width * 0.90, b.height * 0.196);
+    await Future<void>.delayed(const Duration(milliseconds: 550));
   }
 
   Future<TaskExecution> sitQuanPhuEstate({
@@ -3372,16 +3379,118 @@ class GameEngine {
     TaskExecution uncertain() =>
         (outcome: _uncertainOutcome, confirmedAttempts: count);
 
-    final envoy = await _openQuanPhuEnvoy();
+    var envoy = await _openQuanPhuEnvoy();
     if (envoy.isEmpty) return uncertain();
 
-    final res = await _sitAvailableQuanPhuTarget(
-      envoy,
-      targetLabel: config.level.label,
-      branchTabs: const ['Phủ đệ', 'Phủ'],
-    );
-    if (res.error) return uncertain();
-    if (res.seated) count = 1;
+    // Check top header: "Phủ hiện tại: Không có Phủ Đệ".
+    // If the account already owns a Phủ Đệ, skip cleanly.
+    final hasCurrentPhuHeader = envoy.any((i) => containsText(i.text, 'phủ hiện tại'));
+    final hasNoPhu = envoy.any((i) => containsText(i.text, 'không có phủ đệ'));
+    if (hasCurrentPhuHeader && !hasNoPhu) {
+      await _returnFromQuanPhu(tapGameBack);
+      return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
+    }
+
+    var grid = await _selectQuanPhuTier(envoy, config.level.label);
+    if (grid.isEmpty) {
+      await _returnFromQuanPhu(tapGameBack);
+      return uncertain();
+    }
+
+    var prevSig = '';
+    var exhaustedAttempts = false;
+    for (var swipe = 0; swipe < 12 && !cancelled && count == 0 && !exhaustedAttempts; swipe++) {
+      final cells = _findEmptyQuanPhuGridCells(
+        grid,
+        isFirstViewportAfterTierJump: swipe == 0,
+        isInstitute: false,
+      );
+      for (final cell in cells) {
+        if (cancelled) break;
+        if (!await gameGesture(cell.x, cell.y)) return uncertain();
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        final modal = await _waitForScreen(
+          (items) =>
+              _isEmptyStrongholdModal(items) ||
+              _isOccupiedStrongholdModal(items) ||
+              _hasLabels(items, ['Cướp đoạt']),
+          timeout: const Duration(seconds: 3),
+        );
+        if (modal.isEmpty) continue;
+
+        final remPlunder = _extractRemainingPlunderCount(modal);
+        if (remPlunder == 0) {
+          exhaustedAttempts = true;
+          await _closeStrongholdModal(modal);
+          break;
+        }
+        // Strict safety: ONLY occupy truly empty houses ("Không có ai chiến lĩnh").
+        if (!_isEmptyStrongholdModal(modal) || _isOccupiedStrongholdModal(modal)) {
+          await _closeStrongholdModal(modal);
+          continue;
+        }
+        if (!await tapRecognizedText(modal, 'Cướp đoạt')) {
+          await _closeStrongholdModal(modal);
+          continue;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        final afterTap = await _waitForScreen(
+          (items) =>
+              _hasLabels(items, ['Xác nhận', 'Hủy']) ||
+              _isOccupiedStrongholdModal(items) ||
+              _isQuanPhuScreen(items),
+          timeout: const Duration(seconds: 4),
+        );
+        if (_hasLabels(afterTap, ['Xác nhận', 'Hủy']) &&
+            !_hasQuanPhuSpendGuard(afterTap)) {
+          await tapRecognizedText(afterTap, 'Xác nhận');
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        } else if (_hasQuanPhuSpendGuard(afterTap)) {
+          if (_hasLabels(afterTap, ['Hủy'])) {
+            await tapRecognizedText(afterTap, 'Hủy');
+          }
+          exhaustedAttempts = true;
+          break;
+        }
+        final settled = await _waitForScreen(
+          (items) => _isOccupiedStrongholdModal(items) || _isQuanPhuScreen(items),
+          timeout: const Duration(seconds: 4),
+        );
+        final nowOwned = _isOccupiedStrongholdModal(settled) ||
+            (settled.any((i) => containsText(i.text, 'phủ hiện tại')) &&
+                !settled.any((i) => containsText(i.text, 'không có phủ đệ')));
+        if (_isOccupiedStrongholdModal(settled) ||
+            settled.any((i) => containsText(i.text, 'hiệu quả phủ'))) {
+          await _closeStrongholdModal(settled);
+        }
+        if (nowOwned) {
+          count = 1;
+          break;
+        }
+      }
+      if (count > 0 || exhaustedAttempts || cancelled) break;
+
+      final b = _quanPhuBounds(grid);
+      final sig = grid
+          .where((i) => i.x <= b.width * 0.10)
+          .map((i) => i.text)
+          .join('|');
+      if (swipe > 0 && sig.isNotEmpty && sig == prevSig) break;
+      prevSig = sig;
+      if (!await gameGesture(
+        b.width * 0.50,
+        b.height * 0.72,
+        endX: b.width * 0.50,
+        endY: b.height * 0.30,
+        durationMs: 360,
+        holdAtEnd: true,
+      )) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      grid = await _waitForScreen(_isQuanPhuScreen, timeout: const Duration(seconds: 4));
+      if (grid.isEmpty) break;
+    }
 
     if (!await _returnFromQuanPhu(tapGameBack)) return uncertain();
     return (
@@ -3979,24 +4088,232 @@ class GameEngine {
     var envoy = await _openQuanPhuEnvoy();
     if (envoy.isEmpty) return uncertain();
 
+    double fallbackBranchX(InstituteBranch branch) => switch (branch) {
+          InstituteBranch.thuong => 0.34,
+          InstituteBranch.thu => 0.54,
+          InstituteBranch.quan => 0.73,
+        };
+
     for (final entry in matchingBranches) {
       if (cancelled) return uncertain();
-      final res = await _sitAvailableQuanPhuTarget(
-        envoy,
-        targetLabel: entry.config.level.labelFor(entry.branch),
-        branchTabs: [
-          entry.branch.buildingPrefix,
-          entry.branch.shortLabel,
-        ],
+      final branch = entry.branch;
+      final b = _quanPhuBounds(envoy);
+      final tabs = _resolveLabelMatches(envoy, branch.buildingPrefix)
+          .where((m) => m.item.y > b.height * 0.78)
+          .toList();
+      final tapX =
+          tabs.isNotEmpty ? tabs.first.tapX : b.width * fallbackBranchX(branch);
+      final tapY = tabs.isNotEmpty ? tabs.first.tapY : b.height * 0.88;
+      debugPrint('[TLQLG_QP] opening branch=${branch.buildingPrefix} tap=($tapX,$tapY)');
+      if (!await gameGesture(tapX, tapY)) return uncertain();
+
+      // Crane sliding-door transition into Quan/Thư/Thương Viện takes ~1.5-2.5s.
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+      final branchScreen = await _waitForScreen(
+        (items) =>
+            _isQuanPhuScreen(items) &&
+            items.any((i) =>
+                i.y < b.height * 0.15 &&
+                (matchesText(i.text, branch.buildingPrefix) ||
+                    containsText(i.text, branch.buildingPrefix))),
+        timeout: const Duration(seconds: 7),
       );
-      if (res.error) return uncertain();
-      if (res.seated) count++;
+      debugPrint('[TLQLG_QP] branchScreen=${branchScreen.length}');
+      if (branchScreen.isEmpty) continue;
+
+      final tierLabel = entry.config.level.labelFor(branch);
+      var grid = await _selectQuanPhuTier(branchScreen, tierLabel);
+      if (grid.isEmpty) {
+        final bb = _quanPhuBounds(branchScreen);
+        await gameGesture(bb.width * 0.92, bb.height * 0.068);
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        envoy = await _waitForScreen(_isQuanPhuScreen,
+            timeout: const Duration(seconds: 4));
+        continue;
+      }
+
+      var branchSeated = false;
+      var exhausted = false;
+      var prevSig = '';
+      for (var swipe = 0;
+          swipe < 12 && !cancelled && !branchSeated && !exhausted;
+          swipe++) {
+        final cells = _findEmptyQuanPhuGridCells(
+          grid,
+          isFirstViewportAfterTierJump: swipe == 0,
+          isInstitute: true,
+        );
+        for (final cell in cells) {
+          if (cancelled) break;
+          if (!await gameGesture(cell.x, cell.y)) return uncertain();
+          await Future<void>.delayed(const Duration(milliseconds: 650));
+          final modal = await _waitForScreen(
+            (items) =>
+                _isEmptyStrongholdModal(items) ||
+                _isOccupiedStrongholdModal(items) ||
+                _hasLabels(items, ['Cướp đoạt']),
+            timeout: const Duration(seconds: 3),
+          );
+          if (modal.isEmpty) continue;
+
+          final ap = _extractActionPointsCost(modal);
+          if (ap != null && ap.current < ap.cost) {
+            exhausted = true;
+            await _closeStrongholdModal(modal);
+            break;
+          }
+          // Strict safety: ONLY occupy truly empty desks ("Không có ai chiến lĩnh").
+          if (!_isEmptyStrongholdModal(modal) ||
+              _isOccupiedStrongholdModal(modal)) {
+            await _closeStrongholdModal(modal);
+            continue;
+          }
+          if (!await tapRecognizedText(modal, 'Cướp đoạt')) {
+            await _closeStrongholdModal(modal);
+            continue;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          final dispatch = await _waitForScreen(
+            (items) =>
+                _hasLabels(items, ['Phái của tôi']) ||
+                _hasLabels(items, ['Xác nhận phái']) ||
+                items.any((i) => matchesText(i.text, 'Phái')),
+            timeout: const Duration(seconds: 4),
+          );
+          if (dispatch.isEmpty) {
+            await _closeStrongholdModal(modal);
+            continue;
+          }
+          // Check if 0 retainers available ("Môn khách có thể phái: 0/...").
+          final zeroRetainers = dispatch.any((i) {
+            final f = foldVietnamese(i.text);
+            return f.contains('co the phai') &&
+                RegExp(r':\s*0\s*/').hasMatch(f);
+          });
+          if (zeroRetainers) {
+            if (_hasLabels(dispatch, ['Hủy'])) {
+              await tapRecognizedText(dispatch, 'Hủy');
+              await Future<void>.delayed(const Duration(milliseconds: 450));
+            }
+            exhausted = true;
+            break;
+          }
+
+          // Pick up to configured number of retainers (default 1).
+          final needRetainers = entry.config.retainersPerSeat.clamp(1, 5);
+          var picked = 0;
+          var curDispatch = dispatch;
+          for (var p = 0; p < needRetainers && !cancelled; p++) {
+            final phaiBtns = curDispatch
+                .where((i) => matchesText(i.text, 'Phái'))
+                .toList()
+              ..sort((a, b) => a.y.compareTo(b.y));
+            if (phaiBtns.isEmpty) break;
+            if (!await gameGesture(phaiBtns.first.x, phaiBtns.first.y)) break;
+            picked++;
+            await Future<void>.delayed(const Duration(milliseconds: 450));
+            if (p + 1 < needRetainers) {
+              final nextDisp = await _waitForScreen(
+                (items) => _hasLabels(items, ['Xác nhận phái']),
+                timeout: const Duration(seconds: 2),
+              );
+              if (nextDisp.isNotEmpty) curDispatch = nextDisp;
+            }
+          }
+          if (picked == 0) {
+            if (_hasLabels(curDispatch, ['Hủy'])) {
+              await tapRecognizedText(curDispatch, 'Hủy');
+            }
+            exhausted = true;
+            break;
+          }
+
+          if (!await tapRecognizedText(curDispatch, 'Xác nhận phái')) {
+            if (_hasLabels(curDispatch, ['Hủy'])) {
+              await tapRecognizedText(curDispatch, 'Hủy');
+            }
+            continue;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+          final confirm = await _waitForScreen(
+            (items) =>
+                items.any((i) => containsText(i.text, 'chua mua buff')) ||
+                _hasLabels(items, ['Xác nhận', 'Hủy']) ||
+                _isOccupiedStrongholdModal(items),
+            timeout: const Duration(seconds: 4),
+          );
+          if (confirm.any((i) => containsText(i.text, 'chua mua buff')) ||
+              (_hasLabels(confirm, ['Xác nhận', 'Hủy']) &&
+                  !_hasQuanPhuSpendGuard(confirm))) {
+            await tapRecognizedText(confirm, 'Xác nhận');
+            await Future<void>.delayed(const Duration(milliseconds: 1100));
+          } else if (_hasQuanPhuSpendGuard(confirm)) {
+            if (_hasLabels(confirm, ['Hủy'])) {
+              await tapRecognizedText(confirm, 'Hủy');
+            }
+            exhausted = true;
+            break;
+          }
+
+          final settled = await _waitForScreen(
+            (items) =>
+                _isOccupiedStrongholdModal(items) ||
+                items.any((i) => containsText(i.text, 'thời gian thu thập còn lại')) ||
+                _isQuanPhuScreen(items),
+            timeout: const Duration(seconds: 4),
+          );
+          final occupiedNow = _isOccupiedStrongholdModal(settled) &&
+              !_hasLabels(settled, ['Cướp đoạt']);
+          if (_isOccupiedStrongholdModal(settled) ||
+              settled.any((i) => containsText(i.text, 'tài nguyên chờ thu thập'))) {
+            await _closeStrongholdModal(settled);
+          }
+          if (occupiedNow) {
+            branchSeated = true;
+            count++;
+            break;
+          }
+        }
+        if (branchSeated || exhausted || cancelled) break;
+
+        final gb = _quanPhuBounds(grid);
+        final sig = grid
+            .where((i) => i.x <= gb.width * 0.10)
+            .map((i) => i.text)
+            .join('|');
+        if (swipe > 0 && sig.isNotEmpty && sig == prevSig) break;
+        prevSig = sig;
+        if (!await gameGesture(
+          gb.width * 0.50,
+          gb.height * 0.72,
+          endX: gb.width * 0.50,
+          endY: gb.height * 0.30,
+          durationMs: 360,
+          holdAtEnd: true,
+        )) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        grid = await _waitForScreen(_isQuanPhuScreen,
+            timeout: const Duration(seconds: 4));
+        if (grid.isEmpty) break;
+      }
+
+      // Return from Quan/Thư/Thương Viện back to root Quan Phủ before next branch.
       if (!cancelled) {
-        final refreshed = await _waitForScreen(
-          _isQuanPhuScreen,
+        final gb = _quanPhuBounds(grid.isNotEmpty ? grid : branchScreen);
+        await gameGesture(gb.width * 0.92, gb.height * 0.068);
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+        final rootBack = await _waitForScreen(
+          (items) =>
+              _isQuanPhuScreen(items) &&
+              items.any((i) =>
+                  i.y > gb.height * 0.78 &&
+                  (matchesText(i.text, 'thương viện') ||
+                      matchesText(i.text, 'quan viện'))),
           timeout: const Duration(seconds: 4),
         );
-        if (refreshed.isNotEmpty) envoy = refreshed;
+        if (rootBack.isNotEmpty) envoy = rootBack;
       }
     }
 

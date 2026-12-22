@@ -1,7 +1,9 @@
 ﻿import 'dart:async';
+import 'dart:convert';
 import 'game_engine.dart';
 import 'game_vision.dart';
 import 'auto_scheduler.dart';
+import 'cloud_transport.dart';
 import 'remote_dashboard.dart';
 import 'profile_editor.dart';
 import 'account_profile.dart';
@@ -23,7 +25,8 @@ class AutoQuanApp extends StatelessWidget {
       title: 'TLQLG',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFB8860B),
+          seedColor: const Color(0xFFDDB66B),
+          brightness: Brightness.dark,
         ),
         useMaterial3: true,
       ),
@@ -39,22 +42,104 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage>
-    with WidgetsBindingObserver {
-
-  static const channel =
-      MethodChannel('auto_quan/accessibility');
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  static const channel = MethodChannel('auto_quan/accessibility');
+  static const _savedTasksKey = 'selected_tasks_v1';
 
   bool accessibilityEnabled = false;
   bool canDrawOverlays = false;
   bool overlayVisible = false;
   bool needsScreenCapturePermission = false;
+  bool ignoringBatteryOptimizations = true;
+  bool notificationsEnabled = true;
+  int androidSdkInt = 30;
   Timer? _accessibilityRetryTimer;
+  Timer? _cloudPollTimer;
+  CloudRunnerBridge? _cloudBridge;
+  bool _cloudPollInFlight = false;
+  String? _activeCloudCommandId;
+  final Map<String, String> _cloudAccountIdsByKey = {};
 
   final scheduler = AutoScheduler();
   final gameEngine = GameEngine();
 
   String? _customOverlayStatus;
+  bool _autoBusy = false;
+  String? _autoMessage;
+
+  List<AccountProfile> profiles = [];
+  List<String> groups = [];
+  String _selectedGroupFilter = '__all__';
+  final _profileSearchCtrl = TextEditingController();
+  final _seatSearchCtrl = TextEditingController();
+
+  final Map<String, bool> tasks = {
+    'Phủ trạch': true,
+    'Thư viện': true,
+    'Binh khố': true,
+    'Hoàng cung': true,
+    'Thảo phạt': true,
+    'Lưu đày': true,
+    'Thông thương': true,
+    'Tàng Kinh Các': true,
+    'Thăm hỏi': true,
+    'Bảng xếp hạng': false,
+    'Nhà lao': true,
+    'Hòm thư': false,
+    'Trưng thu quan phủ': false,
+    'Tự ngồi phủ': false,
+    'Tự ngồi quan/thư/thương': false,
+    'Nhất kỵ đương thiên': false,
+  };
+
+  static const _taskGroups = <({String title, List<String> items})>[
+    (
+      title: '1. Phủ Trạch & Sử Tiết Quan Phủ',
+      items: [
+        'Phủ trạch',
+        'Hoàng cung',
+        'Thư viện',
+        'Lưu đày',
+        'Trưng thu quan phủ',
+        'Tự ngồi phủ',
+        'Tự ngồi quan/thư/thương',
+      ],
+    ),
+    (
+      title: '2. Bản Đồ & Đạo Cụ',
+      items: [
+        'Thăm hỏi',
+        'Nhà lao',
+        'Binh khố',
+        'Tàng Kinh Các',
+        'Thảo phạt',
+        'Thông thương',
+        'Bảng xếp hạng',
+      ],
+    ),
+    (
+      title: '3. Phụ Bản & Thưởng',
+      items: [
+        'Nhất kỵ đương thiên',
+        'Hòm thư',
+      ],
+    ),
+  ];
+
+  final _attemptInputs = {
+    for (final task in AutoScheduler.configurableLimits)
+      task: TextEditingController(),
+  };
+  SharedPreferences? _attemptPreferences;
+  PrisonMode _prisonMode = PrisonMode.everyDayFull;
+  AutoSitPhuConfig _sitPhuConfig = const AutoSitPhuConfig();
+  AutoSitInstitutesConfig _sitInstitutesConfig =
+      const AutoSitInstitutesConfig();
+  NhatKyConfig _nhatKyConfig = const NhatKyConfig();
+  final _nhatKyRetainerController = TextEditingController();
+  final Map<InstituteBranch, TextEditingController> _instituteAccInputs = {
+    for (final branch in InstituteBranch.values) branch: TextEditingController(),
+  };
 
   Future<void> _syncOverlayStatus() async {
     final text = _autoBusy
@@ -69,6 +154,190 @@ class _HomePageState extends State<HomePage>
         'running': _autoBusy,
       });
     } catch (_) {}
+  }
+
+  Future<void> _bootstrap() async {
+    await Future.wait([
+      loadProfiles(),
+      _loadAttemptLimits(),
+      _loadSavedTasks(),
+      loadProgress(),
+      checkAccessibility(),
+      checkOverlay(),
+      checkScreenCapturePermission(),
+      checkSystemStatus(),
+    ]);
+    await _consumePendingOverlayCommand();
+    await _reloadCloudRunner();
+  }
+
+  void _onCloudConfigChanged() {
+    loadProfiles();
+    loadProgress();
+    _reloadCloudRunner();
+  }
+
+  Future<void> _reloadCloudRunner() async {
+    _cloudPollTimer?.cancel();
+    _cloudPollTimer = null;
+    final cfg = await CloudConnectionConfig.load();
+    if (!cfg.isConfigured || !cfg.autoConnect) {
+      _cloudBridge = cfg.isConfigured ? CloudRunnerBridge(cfg) : null;
+      return;
+    }
+    _cloudBridge = CloudRunnerBridge(cfg);
+    _cloudPollTick();
+    _cloudPollTimer = Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => _cloudPollTick(),
+    );
+  }
+
+  Future<void> _cloudPollTick() async {
+    final bridge = _cloudBridge;
+    if (bridge == null || !bridge.isReady || _cloudPollInFlight) return;
+    _cloudPollInFlight = true;
+    try {
+      await bridge.sendHeartbeat(
+        status: _autoBusy
+            ? (_customOverlayStatus ?? 'Đang chạy: ${scheduler.activeTask ?? 'AUTO'}')
+            : (_autoMessage ?? 'Sẵn sàng'),
+        accessibilityEnabled: accessibilityEnabled,
+        activeAccount: scheduler.activeProfile,
+        activeTask: scheduler.activeTask,
+        progress: [
+          ?_autoMessage,
+          for (final l in scheduler.runLogs.take(6))
+            '${l.username} (${l.serverCode}): ${l.status}',
+        ],
+      );
+      final commands = await bridge.pollCommands();
+      for (final cmd in commands) {
+        await _executeCloudCommand(cmd);
+      }
+    } catch (_) {
+      // Transient network errors will auto-retry on next 8s tick.
+    } finally {
+      _cloudPollInFlight = false;
+    }
+  }
+
+  Future<void> _executeCloudCommand(CloudRunnerCommand cmd) async {
+    if (cmd.action == 'stop') {
+      stopAuto();
+      return;
+    }
+    if (cmd.action == 'find_seat') {
+      final query = (cmd.payload['query'] as String? ?? '').trim();
+      final searchId = cmd.payload['searchId'] as String?;
+      if (query.isEmpty) return;
+      await _startOverlaySeatSearch(query, cloudSearchId: searchId);
+      return;
+    }
+    if (cmd.action == 'run_accounts') {
+      if (_autoBusy) return;
+      final rawAccs = (cmd.payload['accounts'] as List?) ?? const [];
+      if (rawAccs.isEmpty) return;
+      _activeCloudCommandId = cmd.id;
+      final targetKeys = <String>{};
+      Map<String, dynamic>? firstConfig;
+      List<String>? firstTasks;
+
+      for (final raw in rawAccs) {
+        if (raw is! Map) continue;
+        final m = Map<String, dynamic>.from(raw);
+        final username = (m['username'] as String? ?? '').trim();
+        final server = m['server'] is num ? (m['server'] as num).toInt() : 1;
+        if (username.isEmpty) continue;
+        final prof = AccountProfile(
+          username: username,
+          server: server > 0 ? server : 1,
+          character: (m['character'] as String? ?? '').trim(),
+          selected: true,
+        );
+        final k = scheduler.key(prof);
+        targetKeys.add(k);
+        if (m['accountId'] is String && (m['accountId'] as String).isNotEmpty) {
+          _cloudAccountIdsByKey[k] = m['accountId'] as String;
+        }
+        firstConfig ??= m['config'] is Map
+            ? Map<String, dynamic>.from(m['config'] as Map)
+            : null;
+        if (firstTasks == null && m['flutterTasks'] is List) {
+          firstTasks =
+              (m['flutterTasks'] as List).map((e) => e.toString()).toList();
+        }
+        final existingIdx = profiles.indexWhere((p) => scheduler.key(p) == k);
+        if (existingIdx >= 0) {
+          profiles[existingIdx] = profiles[existingIdx].copyWith(selected: true);
+        } else {
+          profiles.add(prof);
+        }
+      }
+
+      // Select only accounts included in this cloud dispatch batch.
+      for (var i = 0; i < profiles.length; i++) {
+        final shouldRun = targetKeys.contains(scheduler.key(profiles[i]));
+        profiles[i] = profiles[i].copyWith(selected: shouldRun);
+      }
+      if (firstTasks != null && firstTasks.isNotEmpty) {
+        final taskSet = firstTasks.toSet();
+        for (final k in tasks.keys) {
+          tasks[k] = taskSet.contains(k);
+        }
+        await _saveSelectedTasks();
+      }
+      if (firstConfig != null) {
+        CloudRunnerBridge.applyConfigToScheduler(firstConfig, scheduler);
+        await scheduler.save();
+      }
+      await saveProfiles();
+      if (mounted) setState(() {});
+      await _startAuto();
+    }
+  }
+
+  Future<void> _consumePendingOverlayCommand() async {
+    try {
+      final cmd = await channel.invokeMethod<String>(
+        'consumePendingOverlayCommand',
+      );
+      if (cmd != null && cmd.isNotEmpty) {
+        await _handleOverlayCommand(cmd);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleOverlayCommand(String cmd) async {
+    if (cmd == 'start') {
+      await _startAuto();
+    } else if (cmd == 'stop') {
+      stopAuto();
+    } else if (cmd.startsWith('find_seat:')) {
+      await _startOverlaySeatSearch(cmd.substring('find_seat:'.length));
+    }
+  }
+
+  Future<void> _loadSavedTasks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_savedTasksKey);
+    if (raw == null) return;
+    try {
+      final map = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      if (!mounted) return;
+      setState(() {
+        for (final entry in map.entries) {
+          if (tasks.containsKey(entry.key) && entry.value is bool) {
+            tasks[entry.key] = entry.value as bool;
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveSelectedTasks() async {
+    final prefs = _attemptPreferences ?? await SharedPreferences.getInstance();
+    await prefs.setString(_savedTasksKey, jsonEncode(tasks));
   }
 
   Future<void> loadProgress() async {
@@ -92,10 +361,21 @@ class _HomePageState extends State<HomePage>
     if (mounted) setState(() {});
   }
 
-  bool _autoBusy = false;
-  String? _autoMessage;
-
-  Future<void> _startOverlaySeatSearch(String query) async {
+  Future<void> _startOverlaySeatSearch(
+    String query, {
+    String? cloudSearchId,
+  }) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) {
+      if (mounted) {
+        setState(() => _autoMessage = 'Nhập tên acc cần tìm trong Quan Phủ.');
+      }
+      _syncOverlayStatus();
+      return;
+    }
+    if (!accessibilityEnabled) {
+      await checkAccessibility();
+    }
     if (_autoBusy || !accessibilityEnabled) {
       if (!accessibilityEnabled && mounted) {
         setState(() => _autoMessage = 'Hãy bật Trợ năng trước khi tìm vị trí.');
@@ -105,7 +385,7 @@ class _HomePageState extends State<HomePage>
     }
     setState(() {
       _autoBusy = true;
-      _customOverlayStatus = 'Đang tìm: $query...';
+      _customOverlayStatus = 'Đang tìm: $cleanQuery...';
       _autoMessage = null;
     });
     _syncOverlayStatus();
@@ -131,12 +411,20 @@ class _HomePageState extends State<HomePage>
         return;
       }
       final result = await gameEngine.findQuanPhuSeatLocation(
-        query,
+        cleanQuery,
         onProgress: (progress) {
           _customOverlayStatus = progress;
           _syncOverlayStatus();
         },
       );
+      await scheduler.recordSeatSearch(cleanQuery, result);
+      try {
+        await _cloudBridge?.pushSeatSearchResult(
+          searchId: cloudSearchId,
+          query: cleanQuery,
+          result: result,
+        );
+      } catch (_) {}
       if (mounted) {
         setState(() => _autoMessage = result);
       }
@@ -152,14 +440,33 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _startAuto() async {
-    if (_autoBusy || !accessibilityEnabled) return;
+    if (_autoBusy) return;
+    if (!accessibilityEnabled) {
+      await checkAccessibility();
+    }
+    if (!accessibilityEnabled) {
+      if (mounted) {
+        setState(
+          () => _autoMessage = 'Trợ năng chưa bật. Hãy bật Trợ năng TLQLG trước.',
+        );
+      }
+      _syncOverlayStatus();
+      return;
+    }
+    if (profiles.isEmpty) {
+      await loadProfiles();
+    }
     final selectedTasks = [
       for (final task in tasks.entries)
         if (task.value) task.key,
     ];
-    final selectedProfiles = profiles.where((profile) => profile.selected).toList();
+    final selectedProfiles =
+        profiles.where((profile) => profile.selected).toList();
     if (selectedTasks.isEmpty || selectedProfiles.isEmpty) {
-      setState(() => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.');
+      setState(
+        () => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.',
+      );
+      _syncOverlayStatus();
       return;
     }
     const supported = {
@@ -181,15 +488,20 @@ class _HomePageState extends State<HomePage>
       'Nhất kỵ đương thiên',
     };
     if (!supported.containsAll(selectedTasks)) {
-      setState(() => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.');
+      setState(
+        () => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.',
+      );
+      _syncOverlayStatus();
       return;
     }
 
     final requestedLimits = <String, int>{};
-    for (final task in selectedTasks.where(AutoScheduler.configurableLimits.contains)) {
+    for (final task
+        in selectedTasks.where(AutoScheduler.configurableLimits.contains)) {
       final count = int.tryParse(_attemptInputs[task]!.text.trim());
       if (count == null || count < 1) {
         setState(() => _autoMessage = 'Nhập số lượt lớn hơn 0 cho $task.');
+        _syncOverlayStatus();
         return;
       }
       requestedLimits[task] = count;
@@ -205,8 +517,9 @@ class _HomePageState extends State<HomePage>
       await checkScreenCapturePermission();
       if (needsScreenCapturePermission) {
         final granted = await channel.invokeMethod<bool>(
-          'requestScreenCapturePermission',
-        ) ?? false;
+              'requestScreenCapturePermission',
+            ) ??
+            false;
         await checkScreenCapturePermission();
         if (!granted || needsScreenCapturePermission) {
           if (mounted) {
@@ -217,7 +530,8 @@ class _HomePageState extends State<HomePage>
         }
       }
       await scheduler.load();
-      final libraryPrefs = _attemptPreferences ?? await SharedPreferences.getInstance();
+      final libraryPrefs =
+          _attemptPreferences ?? await SharedPreferences.getInstance();
       if (gameEngine.cancelled) return;
       if (!await gameEngine.openGame()) {
         if (mounted) setState(() => _autoMessage = 'Không mở được game.');
@@ -247,106 +561,112 @@ class _HomePageState extends State<HomePage>
         execute: (profile, task, limit) async {
           try {
             return await switch (task) {
-          'Phủ trạch' => gameEngine.runEstate(
-            tapGameBack: gameEngine.tapGameBack,
-            recoverToEstate: () => gameEngine.recoverToEstate(
-              tapGameBack: gameEngine.tapGameBack,
-              closeDialog: gameEngine.closeModalDialog,
-              muteNotice: gameEngine.muteEstateNotice,
-            ),
-            recordActivity: (activity, count) async {
-              final counts = scheduler.confirmedAttempts.putIfAbsent(
-                scheduler.key(profile), () => <String, int>{},
-              );
-              counts.update('Phủ trạch · $activity', (previous) => previous + count,
-                ifAbsent: () => count,
-              );
-              await scheduler.save();
-            },
-          ),
-          'Binh khố' => gameEngine.craftFreeEquipment(
-            limit: limit!,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Hoàng cung' => gameEngine.collectImperialCourtReward(
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Lưu đày' => gameEngine.collectExileReward(
-            hasReadyBadge: gameEngine.exileReadyBadge,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Nhà lao' => () async {
-            final plan = scheduler.resolvePrisonPlan(profile);
-            if (plan.skip) {
-              await scheduler.recordPrisonCycleStep(
-                profile,
-                cycleDay: plan.cycleDay,
-              );
-              return (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0);
-            }
-            final res = await gameEngine.runPrison(
-              ensureQuickEducation: gameEngine.ensureQuickEducation,
-              tapGameBack: gameEngine.tapGameBack,
-              maxPrisoners: plan.maxPrisoners,
-            );
-            if (res.outcome == TaskOutcome.completed ||
-                res.outcome == TaskOutcome.noFreeAttempts) {
-              await scheduler.recordPrisonCycleStep(
-                profile,
-                cycleDay: plan.cycleDay,
-              );
-            }
-            return res;
-          }(),
-          'Thảo phạt' || 'Thông thương' => gameEngine.runQuickResourceTask(
-            task: task,
-            limit: limit!,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Thăm hỏi' => gameEngine.runVisits(
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Thư viện' => gameEngine.runLibraryStudy(
-            tapGameBack: gameEngine.tapGameBack,
-            preferredRetainers: libraryPrefs.getStringList(
-                  'library_retainers:${scheduler.key(profile)}',
-                ) ??
-                const <String>[],
-            onRememberRetainers: (retainers) async {
-              await libraryPrefs.setStringList(
-                'library_retainers:${scheduler.key(profile)}',
-                retainers,
-              );
-            },
-          ),
-          'Bảng xếp hạng' => gameEngine.collectRankingWorship(
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Hòm thư' => gameEngine.collectDailyMail(
-            tapGameBack: gameEngine.tapGameBack,
-            closeDialog: gameEngine.closeModalDialog,
-          ),
-          'Trưng thu quan phủ' => gameEngine.collectQuanPhuStrongholds(
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Tự ngồi phủ' => gameEngine.sitQuanPhuEstate(
-            profile: profile,
-            config: scheduler.sitPhuConfig,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Tự ngồi quan/thư/thương' => gameEngine.sitQuanPhuInstitutes(
-            profile: profile,
-            config: scheduler.sitInstitutesConfig,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          'Nhất kỵ đương thiên' => gameEngine.runNhatKyDuongThien(
-            config: scheduler.nhatKyConfig,
-            tapGameBack: gameEngine.tapGameBack,
-          ),
-          _ => throw StateError('Unsupported task: $task'),
+              'Phủ trạch' => gameEngine.runEstate(
+                  tapGameBack: gameEngine.tapGameBack,
+                  recoverToEstate: () => gameEngine.recoverToEstate(
+                    tapGameBack: gameEngine.tapGameBack,
+                    closeDialog: gameEngine.closeModalDialog,
+                    muteNotice: gameEngine.muteEstateNotice,
+                  ),
+                  recordActivity: (activity, count) async {
+                    final counts = scheduler.confirmedAttempts.putIfAbsent(
+                      scheduler.key(profile),
+                      () => <String, int>{},
+                    );
+                    counts.update(
+                      'Phủ trạch · $activity',
+                      (previous) => previous + count,
+                      ifAbsent: () => count,
+                    );
+                    await scheduler.save();
+                  },
+                ),
+              'Binh khố' => gameEngine.craftFreeEquipment(
+                  limit: limit!,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Hoàng cung' => gameEngine.collectImperialCourtReward(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Lưu đày' => gameEngine.collectExileReward(
+                  hasReadyBadge: gameEngine.exileReadyBadge,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Nhà lao' => () async {
+                  final plan = scheduler.resolvePrisonPlan(profile);
+                  if (plan.skip) {
+                    await scheduler.recordPrisonCycleStep(
+                      profile,
+                      cycleDay: plan.cycleDay,
+                    );
+                    return (
+                      outcome: TaskOutcome.noFreeAttempts,
+                      confirmedAttempts: 0,
+                    );
+                  }
+                  final res = await gameEngine.runPrison(
+                    ensureQuickEducation: gameEngine.ensureQuickEducation,
+                    tapGameBack: gameEngine.tapGameBack,
+                    maxPrisoners: plan.maxPrisoners,
+                  );
+                  if (res.outcome == TaskOutcome.completed ||
+                      res.outcome == TaskOutcome.noFreeAttempts) {
+                    await scheduler.recordPrisonCycleStep(
+                      profile,
+                      cycleDay: plan.cycleDay,
+                    );
+                  }
+                  return res;
+                }(),
+              'Thảo phạt' || 'Thông thương' => gameEngine.runQuickResourceTask(
+                  task: task,
+                  limit: limit!,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Thăm hỏi' => gameEngine.runVisits(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Tàng Kinh Các' => gameEngine.inviteLibraryTutor(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Thư viện' => gameEngine.runLibraryStudy(
+                  tapGameBack: gameEngine.tapGameBack,
+                  preferredRetainers: libraryPrefs.getStringList(
+                        'library_retainers:${scheduler.key(profile)}',
+                      ) ??
+                      const <String>[],
+                  onRememberRetainers: (retainers) async {
+                    await libraryPrefs.setStringList(
+                      'library_retainers:${scheduler.key(profile)}',
+                      retainers,
+                    );
+                  },
+                ),
+              'Bảng xếp hạng' => gameEngine.collectRankingWorship(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Hòm thư' => gameEngine.collectDailyMail(
+                  tapGameBack: gameEngine.tapGameBack,
+                  closeDialog: gameEngine.closeModalDialog,
+                ),
+              'Trưng thu quan phủ' => gameEngine.collectQuanPhuStrongholds(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Tự ngồi phủ' => gameEngine.sitQuanPhuEstate(
+                  profile: profile,
+                  config: scheduler.sitPhuConfig,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Tự ngồi quan/thư/thương' => gameEngine.sitQuanPhuInstitutes(
+                  profile: profile,
+                  config: scheduler.sitInstitutesConfig,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Nhất kỵ đương thiên' => gameEngine.runNhatKyDuongThien(
+                  config: scheduler.nhatKyConfig,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              _ => throw StateError('Unsupported task: $task'),
             };
           } on Object catch (error) {
             gameEngine.loginIssue ??= 'Lỗi tác vụ $task: $error';
@@ -392,6 +712,10 @@ class _HomePageState extends State<HomePage>
           _autoMessage = gameEngine.loginIssue ??
               'Tạm dừng ở ${lastProfile ?? 'tài khoản'} (${lastTask ?? 'tác vụ'}): chưa xác nhận được màn hình.';
         });
+      } else if (mounted &&
+          _autoMessage == null &&
+          scheduler.status == 'Run finished') {
+        setState(() => _autoMessage = 'Đã hoàn tất lượt AUTO.');
       }
     } on Object catch (error) {
       if (mounted) {
@@ -405,36 +729,204 @@ class _HomePageState extends State<HomePage>
     } finally {
       if (mounted) setState(() => _autoBusy = false);
       _syncOverlayStatus();
+      // Push newly recorded run logs to TLQLG Cloud Server if paired.
+      final bridge = _cloudBridge;
+      if (bridge != null && bridge.isReady) {
+        final cmdId = _activeCloudCommandId;
+        _activeCloudCommandId = null;
+        for (final entry in scheduler.runLogs.take(selectedProfiles.length)) {
+          final k = '${entry.username.toLowerCase()}@${entry.server}';
+          try {
+            await bridge.pushRunLog(
+              entry,
+              accountId: _cloudAccountIdsByKey[k],
+              commandId: cmdId,
+            );
+          } catch (_) {}
+        }
+      }
     }
   }
 
-  List<AccountProfile> profiles = [];
-
   Future<void> loadProfiles() async {
     final saved = await ProfileStorage.load();
+    final savedGroups = await ProfileStorage.loadGroups();
+    final mergedGroups = {
+      ...savedGroups,
+      ...saved.map((p) => p.group).where((g) => g.isNotEmpty),
+    }.toList();
     if (!mounted) return;
     setState(() {
       profiles = saved;
+      groups = mergedGroups;
     });
   }
 
   Future<void> saveProfiles() async {
     await ProfileStorage.save(profiles);
+    await ProfileStorage.saveGroups(groups);
+  }
+
+  Future<void> _addGroupDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Tạo nhóm tài khoản'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Tên nhóm (VD: Acc chính, Acc phụ)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, ctrl.text.trim()),
+            child: const Text('Tạo'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (!mounted || name == null || name.isEmpty) return;
+    if (!groups.contains(name)) {
+      setState(() {
+        groups.add(name);
+        _selectedGroupFilter = name;
+      });
+      await ProfileStorage.saveGroups(groups);
+    }
+  }
+
+  Future<void> _bulkImportDialog() async {
+    final serverCtrl = TextEditingController(text: '552');
+    final rawCtrl = TextEditingController();
+    var targetGroup =
+        (_selectedGroupFilter != '__all__' && _selectedGroupFilter != '__none__')
+            ? _selectedGroupFilter
+            : '';
+
+    final imported = await showDialog<List<AccountProfile>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Nhập hàng loạt hồ sơ'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: serverCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Server mặc định',
+                    prefixText: 'VNM-S',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                if (groups.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: targetGroup,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Gán vào nhóm',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Chưa phân nhóm'),
+                      ),
+                      for (final g in groups)
+                        DropdownMenuItem(value: g, child: Text(g)),
+                    ],
+                    onChanged: (v) =>
+                        setDialogState(() => targetGroup = v ?? ''),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(
+                  controller: rawCtrl,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Mỗi dòng: tai_khoan|server|ten_nhan_vat',
+                    hintText: 'acc01|552|Gia Hân\nacc02|563|Tư Hà Nội',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final sv = int.tryParse(serverCtrl.text.trim()) ?? 1;
+                final parsed = ProfileStorage.parseBulkProfiles(
+                  rawCtrl.text,
+                  defaultServer: sv > 0 ? sv : 1,
+                  group: targetGroup,
+                );
+                Navigator.pop(context, parsed);
+              },
+              child: const Text('Thêm danh sách'),
+            ),
+          ],
+        ),
+      ),
+    );
+    serverCtrl.dispose();
+    rawCtrl.dispose();
+
+    if (!mounted || imported == null || imported.isEmpty) return;
+    var added = 0;
+    setState(() {
+      for (final p in imported) {
+        final exists = profiles.any(
+          (e) =>
+              e.username.toLowerCase() == p.username.toLowerCase() &&
+              e.server == p.server,
+        );
+        if (!exists) {
+          profiles.add(p);
+          added++;
+        }
+      }
+    });
+    await saveProfiles();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Đã thêm $added hồ sơ mới.')),
+    );
   }
 
   Future<void> changeProfile([int? index]) async {
     final profile = await editProfile(
       context,
       existing: index == null ? null : profiles[index],
+      groups: groups,
     );
 
     if (!mounted || profile == null) return;
 
     final duplicate = profiles.asMap().entries.any(
       (entry) =>
-        entry.key != index &&
-        entry.value.username == profile.username &&
-        entry.value.server == profile.server,
+          entry.key != index &&
+          entry.value.username == profile.username &&
+          entry.value.server == profile.server,
     );
 
     if (duplicate) {
@@ -445,6 +937,9 @@ class _HomePageState extends State<HomePage>
     }
 
     setState(() {
+      if (profile.group.isNotEmpty && !groups.contains(profile.group)) {
+        groups.add(profile.group);
+      }
       if (index == null) {
         profiles.add(profile);
       } else {
@@ -486,21 +981,54 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> selectProfile(int index, bool selected) async {
-    final p = profiles[index];
-
     setState(() {
-      profiles[index] = AccountProfile(
-        username: p.username,
-        server: p.server,
-        character: p.character,
-        selected: selected,
-      );
+      profiles[index] = profiles[index].copyWith(selected: selected);
     });
-
     await saveProfiles();
   }
 
+  Future<void> togglePinProfile(int index) async {
+    setState(() {
+      profiles[index] = profiles[index].copyWith(
+        pinned: !profiles[index].pinned,
+      );
+    });
+    await saveProfiles();
+  }
+
+  List<int> _filteredProfileIndices() {
+    final query = _profileSearchCtrl.text.trim().toLowerCase();
+    final indices = <int>[];
+    for (var i = 0; i < profiles.length; i++) {
+      final p = profiles[i];
+      if (_selectedGroupFilter == '__none__' && p.group.isNotEmpty) continue;
+      if (_selectedGroupFilter != '__all__' &&
+          _selectedGroupFilter != '__none__' &&
+          p.group != _selectedGroupFilter) {
+        continue;
+      }
+      if (query.isNotEmpty) {
+        final hay =
+            '${p.username} ${p.serverCode} ${p.character} ${p.group} ${p.note}'
+                .toLowerCase();
+        if (!hay.contains(query)) continue;
+      }
+      indices.add(i);
+    }
+    indices.sort((a, b) {
+      final pa = profiles[a];
+      final pb = profiles[b];
+      if (pa.pinned != pb.pinned) return pa.pinned ? -1 : 1;
+      return a.compareTo(b);
+    });
+    return indices;
+  }
+
   Widget buildProfiles() {
+    final visibleIndices = _filteredProfileIndices();
+    final allVisibleSelected = visibleIndices.isNotEmpty &&
+        visibleIndices.every((i) => profiles[i].selected);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -510,90 +1038,180 @@ class _HomePageState extends State<HomePage>
               child: Text(
                 'DANH SÁCH HỒ SƠ',
                 style: TextStyle(
-                  fontSize: 18,
+                  fontSize: 16,
                   fontWeight: FontWeight.bold,
+                  color: Color(0xFFDDB66B),
                 ),
               ),
             ),
             IconButton(
+              onPressed: _bulkImportDialog,
+              icon: const Icon(Icons.playlist_add),
+              tooltip: 'Nhập hàng loạt',
+            ),
+            IconButton(
               onPressed: () => changeProfile(),
-              icon: const Icon(Icons.add_circle),
+              icon: const Icon(Icons.add_circle, color: Color(0xFFDDB66B)),
               tooltip: 'Thêm hồ sơ',
             ),
           ],
         ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text('Tất cả (${profiles.length})'),
+                selected: _selectedGroupFilter == '__all__',
+                onSelected: (_) =>
+                    setState(() => _selectedGroupFilter = '__all__'),
+              ),
+              const SizedBox(width: 6),
+              for (final g in groups) ...[
+                ChoiceChip(
+                  label: Text(
+                    '$g (${profiles.where((p) => p.group == g).length})',
+                  ),
+                  selected: _selectedGroupFilter == g,
+                  onSelected: (_) => setState(() => _selectedGroupFilter = g),
+                ),
+                const SizedBox(width: 6),
+              ],
+              ActionChip(
+                avatar: const Icon(Icons.create_new_folder_outlined, size: 16),
+                label: const Text('+ Nhóm'),
+                onPressed: _addGroupDialog,
+              ),
+            ],
+          ),
+        ),
+        if (profiles.length >= 4) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _profileSearchCtrl,
+                  decoration: const InputDecoration(
+                    hintText: 'Tìm tài khoản, server, nhân vật...',
+                    prefixIcon: Icon(Icons.search, size: 18),
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: visibleIndices.isEmpty
+                    ? null
+                    : () async {
+                        final next = !allVisibleSelected;
+                        setState(() {
+                          for (final i in visibleIndices) {
+                            profiles[i] = profiles[i].copyWith(selected: next);
+                          }
+                        });
+                        await saveProfiles();
+                      },
+                child: Text(allVisibleSelected ? 'Bỏ chọn' : 'Chọn hết'),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 8),
         if (profiles.isEmpty)
-          const Text('Chưa có hồ sơ. Nhấn + để thêm.'),
-        ...profiles.asMap().entries.map((entry) {
-          final i = entry.key;
-          final p = entry.value;
-
-          return Card(
-            child: ListTile(
-              leading: Checkbox(
-                value: p.selected,
-                onChanged: (value) =>
-                  selectProfile(i, value ?? false),
-              ),
-              title: Text(p.username),
-              subtitle: Text(
-                p.character.isEmpty
-                  ? p.serverCode
-                  : '${p.serverCode} - ${p.character}',
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.edit),
-                    onPressed: () => changeProfile(i),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => deleteProfile(i),
-                  ),
-                ],
-              ),
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Chưa có hồ sơ. Nhấn + để thêm hoặc nhập hàng loạt.'),
             ),
-          );
-        }),
+          )
+        else if (visibleIndices.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Không có hồ sơ nào khớp bộ lọc hiện tại.'),
+            ),
+          )
+        else
+          ...visibleIndices.map((i) {
+            final p = profiles[i];
+            final waitRem = scheduler.remaining(p);
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: Checkbox(
+                  value: p.selected,
+                  onChanged: (value) => selectProfile(i, value ?? false),
+                ),
+                title: Row(
+                  children: [
+                    if (p.pinned)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(
+                          Icons.star,
+                          size: 16,
+                          color: Color(0xFFDDB66B),
+                        ),
+                      ),
+                    Expanded(
+                      child: Text(
+                        p.username,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  [
+                    p.serverCode,
+                    if (p.character.isNotEmpty) p.character,
+                    if (p.group.isNotEmpty) '[${p.group}]',
+                    if (waitRem > Duration.zero)
+                      'Chờ ${(waitRem.inSeconds + 59) ~/ 60}p',
+                  ].join(' · '),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: Icon(
+                        p.pinned ? Icons.star : Icons.star_border,
+                        size: 19,
+                        color: p.pinned ? const Color(0xFFDDB66B) : null,
+                      ),
+                      tooltip: 'Ghim lên đầu',
+                      onPressed: () => togglePinProfile(i),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: const Icon(Icons.edit, size: 19),
+                      onPressed: () => changeProfile(i),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      icon: const Icon(Icons.delete_outline, size: 19),
+                      onPressed: () => deleteProfile(i),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
       ],
     );
   }
-
-  final Map<String, bool> tasks = {
-    'Phủ trạch': true,
-    'Thư viện': true,
-    'Binh khố': true,
-    'Hoàng cung': true,
-    'Thảo phạt': true,
-    'Lưu đày': true,
-    'Thông thương': true,
-    'Tàng Kinh Các': true,
-    'Thăm hỏi': true,
-    'Bảng xếp hạng': false,
-    'Nhà lao': true,
-    'Hòm thư': false,
-    'Trưng thu quan phủ': false,
-    'Tự ngồi phủ': false,
-    'Tự ngồi quan/thư/thương': false,
-    'Nhất kỵ đương thiên': false,
-  };
-
-  final _attemptInputs = {
-    for (final task in AutoScheduler.configurableLimits)
-      task: TextEditingController(),
-  };
-  SharedPreferences? _attemptPreferences;
-  PrisonMode _prisonMode = PrisonMode.everyDayFull;
-  AutoSitPhuConfig _sitPhuConfig = const AutoSitPhuConfig();
-  AutoSitInstitutesConfig _sitInstitutesConfig =
-      const AutoSitInstitutesConfig();
-  NhatKyConfig _nhatKyConfig = const NhatKyConfig();
-  final _nhatKyRetainerController = TextEditingController();
-  final Map<InstituteBranch, TextEditingController> _instituteAccInputs = {
-    for (final branch in InstituteBranch.values) branch: TextEditingController(),
-  };
 
   Future<void> _saveNhatKy(NhatKyConfig next) async {
     setState(() => _nhatKyConfig = next);
@@ -664,7 +1282,8 @@ class _HomePageState extends State<HomePage>
           ),
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
-            key: ValueKey('phu_add_${_sitPhuConfig.accounts.length}_${availableProfiles.length}'),
+            key: ValueKey(
+                'phu_add_${_sitPhuConfig.accounts.length}_${availableProfiles.length}'),
             isExpanded: true,
             decoration: InputDecoration(
               labelText: availableProfiles.isEmpty
@@ -686,7 +1305,8 @@ class _HomePageState extends State<HomePage>
                     if (username == null) return;
                     await _saveSitPhu(
                       _sitPhuConfig.copyWith(
-                        accounts: _addAccountName(_sitPhuConfig.accounts, username),
+                        accounts:
+                            _addAccountName(_sitPhuConfig.accounts, username),
                       ),
                     );
                   },
@@ -694,8 +1314,8 @@ class _HomePageState extends State<HomePage>
           const SizedBox(height: 6),
           if (_sitPhuConfig.accounts.isEmpty)
             const Text(
-              'Chưa chọn acc nào. Thêm acc có trong máy để tự động ngồi phủ.',
-              style: TextStyle(fontSize: 12),
+              'Để trống = tự động áp dụng cho TẤT CẢ hồ sơ đang chọn.',
+              style: TextStyle(fontSize: 12, color: Color(0xFF10B981)),
             )
           else
             Wrap(
@@ -707,7 +1327,8 @@ class _HomePageState extends State<HomePage>
                     label: Text(acc),
                     onDeleted: () => _saveSitPhu(
                       _sitPhuConfig.copyWith(
-                        accounts: _removeAccountName(_sitPhuConfig.accounts, acc),
+                        accounts:
+                            _removeAccountName(_sitPhuConfig.accounts, acc),
                       ),
                     ),
                   ),
@@ -724,10 +1345,27 @@ class _HomePageState extends State<HomePage>
         .where((u) => u.isNotEmpty)
         .toSet()
         .toList();
+    final anyEnabled = InstituteBranch.values
+        .any((b) => _sitInstitutesConfig.forBranch(b).enabled);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       child: Column(
         children: [
+          if (!anyEnabled)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0x22F59E0B),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0x88F59E0B)),
+              ),
+              child: const Text(
+                'Hãy bật ít nhất 1 mục (Quan / Thư / Thương) bên dưới để AUTO tự động ngồi.',
+                style: TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
+              ),
+            ),
           for (final branch in InstituteBranch.values)
             Builder(
               builder: (context) {
@@ -781,16 +1419,56 @@ class _HomePageState extends State<HomePage>
                           },
                         ),
                         const SizedBox(height: 8),
+                        DropdownButtonFormField<int>(
+                          initialValue: branchCfg.retainersPerSeat,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Số Môn Khách phái mỗi bàn',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 1, child: Text('1 Môn Khách')),
+                            DropdownMenuItem(value: 2, child: Text('2 Môn Khách')),
+                            DropdownMenuItem(value: 3, child: Text('3 Môn Khách')),
+                            DropdownMenuItem(value: 4, child: Text('4 Môn Khách')),
+                            DropdownMenuItem(value: 5, child: Text('5 Môn Khách')),
+                          ],
+                          onChanged: (value) {
+                            if (value == null) return;
+                            _saveSitInstitutes(
+                              _sitInstitutesConfig.withBranch(
+                                branch,
+                                branchCfg.copyWith(retainersPerSeat: value),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 8),
                         Row(
                           children: [
                             Expanded(
                               child: TextField(
                                 controller: ctrl,
                                 decoration: InputDecoration(
-                                  labelText: 'Điền tên acc (${branch.shortLabel})',
+                                  labelText:
+                                      'Giới hạn acc (${branch.shortLabel}) · trống = tất cả',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                 ),
+                                onSubmitted: (val) async {
+                                  final next = _addAccountName(
+                                    branchCfg.accounts,
+                                    val,
+                                  );
+                                  ctrl.clear();
+                                  await _saveSitInstitutes(
+                                    _sitInstitutesConfig.withBranch(
+                                      branch,
+                                      branchCfg.copyWith(accounts: next),
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                             const SizedBox(width: 6),
@@ -888,7 +1566,10 @@ class _HomePageState extends State<HomePage>
             items: [
               const DropdownMenuItem<int?>(
                 value: null,
-                child: Text('Tự động theo thứ tự', overflow: TextOverflow.ellipsis),
+                child: Text(
+                  'Tự động theo thứ tự',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               for (final entry in NhatKyConfig.hallNames.entries)
                 DropdownMenuItem<int?>(
@@ -915,8 +1596,10 @@ class _HomePageState extends State<HomePage>
               for (final order in NhatKyOrder.values)
                 DropdownMenuItem(
                   value: order,
-                  child: Text('Võ trường ${order.label.toLowerCase()}',
-                      overflow: TextOverflow.ellipsis),
+                  child: Text(
+                    'Võ trường ${order.label.toLowerCase()}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             onChanged: (value) {
@@ -938,8 +1621,10 @@ class _HomePageState extends State<HomePage>
               for (final order in NhatKyOrder.values)
                 DropdownMenuItem(
                   value: order,
-                  child: Text('Tư chất ${order.label.toLowerCase()}',
-                      overflow: TextOverflow.ellipsis),
+                  child: Text(
+                    'Tư chất ${order.label.toLowerCase()}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
             onChanged: (value) {
@@ -1015,13 +1700,13 @@ class _HomePageState extends State<HomePage>
         inputFormatters: [FilteringTextInputFormatter.digitsOnly],
         decoration: const InputDecoration(
           labelText: 'Số lượt muốn thực hiện',
+          border: OutlineInputBorder(),
+          isDense: true,
         ),
         autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: (text) {
           final count = int.tryParse(text ?? '');
-          return count == null || count < 1
-              ? 'Nhập số lượt lớn hơn 0'
-              : null;
+          return count == null || count < 1 ? 'Nhập số lượt lớn hơn 0' : null;
         },
         onChanged: (text) async {
           final preferences = _attemptPreferences!;
@@ -1044,32 +1729,26 @@ class _HomePageState extends State<HomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    cloudConfigRevision.addListener(_onCloudConfigChanged);
     channel.setMethodCallHandler((call) async {
       if (call.method == 'onOverlayCommand') {
         final cmd = call.arguments as String?;
-        if (cmd == 'start') {
-          await _startAuto();
-        } else if (cmd == 'stop') {
-          stopAuto();
-        } else if (cmd != null && cmd.startsWith('find_seat:')) {
-          await _startOverlaySeatSearch(cmd.substring('find_seat:'.length));
+        if (cmd != null && cmd.isNotEmpty) {
+          await _handleOverlayCommand(cmd);
         }
       }
     });
-    loadProfiles();
-    _loadAttemptLimits();
-    loadProgress();
-    checkAccessibility();
+    _bootstrap();
     _accessibilityRetryTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted && !accessibilityEnabled) checkAccessibility();
     });
-    checkOverlay();
-    checkScreenCapturePermission();
   }
 
   @override
   void dispose() {
     _accessibilityRetryTimer?.cancel();
+    _cloudPollTimer?.cancel();
+    cloudConfigRevision.removeListener(_onCloudConfigChanged);
     channel.setMethodCallHandler(null);
     gameEngine.stop();
     scheduler.stop();
@@ -1077,6 +1756,8 @@ class _HomePageState extends State<HomePage>
       controller.dispose();
     }
     _nhatKyRetainerController.dispose();
+    _profileSearchCtrl.dispose();
+    _seatSearchCtrl.dispose();
     for (final controller in _instituteAccInputs.values) {
       controller.dispose();
     }
@@ -1090,6 +1771,7 @@ class _HomePageState extends State<HomePage>
       checkAccessibility();
       checkOverlay();
       checkScreenCapturePermission();
+      checkSystemStatus();
     }
   }
 
@@ -1101,9 +1783,7 @@ class _HomePageState extends State<HomePage>
     if (target == null) return;
 
     final box = target.findRenderObject() as RenderBox;
-    final center = box.localToGlobal(
-      box.size.center(Offset.zero),
-    );
+    final center = box.localToGlobal(box.size.center(Offset.zero));
     final ratio = MediaQuery.of(context).devicePixelRatio;
 
     try {
@@ -1119,9 +1799,7 @@ class _HomePageState extends State<HomePage>
 
       if (accepted != true) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Tap request failed'),
-          ),
+          const SnackBar(content: Text('Tap request failed')),
         );
       }
     } catch (e) {
@@ -1131,34 +1809,45 @@ class _HomePageState extends State<HomePage>
       );
     }
   }
+
   Future<void> checkAccessibility() async {
     try {
       final enabled = await channel.invokeMethod<bool>(
         'isAccessibilityEnabled',
       );
-
       if (!mounted) return;
-
-      setState(() {
-        accessibilityEnabled = enabled ?? false;
-      });
+      setState(() => accessibilityEnabled = enabled ?? false);
     } on PlatformException {
       if (!mounted) return;
-      setState(() {
-        accessibilityEnabled = false;
-      });
+      setState(() => accessibilityEnabled = false);
     } on MissingPluginException {
       if (!mounted) return;
-      setState(() {
-        accessibilityEnabled = false;
-      });
+      setState(() => accessibilityEnabled = false);
     }
+  }
+
+  Future<void> checkSystemStatus() async {
+    try {
+      final ignoring = await channel.invokeMethod<bool>(
+        'isIgnoringBatteryOptimizations',
+      );
+      final notif = await channel.invokeMethod<bool>('areNotificationsEnabled');
+      final sdk = await channel.invokeMethod<int>('getAndroidSdkInt');
+      if (!mounted) return;
+      setState(() {
+        if (ignoring != null) ignoringBatteryOptimizations = ignoring;
+        if (notif != null) notificationsEnabled = notif;
+        if (sdk != null) androidSdkInt = sdk;
+      });
+    } catch (_) {}
   }
 
   Future<void> checkOverlay() async {
     try {
-      final allowed = await channel.invokeMethod<bool>('canDrawOverlays') ?? false;
-      final visible = await channel.invokeMethod<bool>('isOverlayVisible') ?? false;
+      final allowed =
+          await channel.invokeMethod<bool>('canDrawOverlays') ?? false;
+      final visible =
+          await channel.invokeMethod<bool>('isOverlayVisible') ?? false;
       if (!mounted) return;
       setState(() {
         canDrawOverlays = allowed;
@@ -1207,19 +1896,13 @@ class _HomePageState extends State<HomePage>
           ) ??
           false;
       if (!mounted) return;
-      setState(() {
-        needsScreenCapturePermission = needed;
-      });
+      setState(() => needsScreenCapturePermission = needed);
     } on PlatformException {
       if (!mounted) return;
-      setState(() {
-        needsScreenCapturePermission = false;
-      });
+      setState(() => needsScreenCapturePermission = false);
     } on MissingPluginException {
       if (!mounted) return;
-      setState(() {
-        needsScreenCapturePermission = false;
-      });
+      setState(() => needsScreenCapturePermission = false);
     }
   }
 
@@ -1240,126 +1923,350 @@ class _HomePageState extends State<HomePage>
       await channel.invokeMethod('openAccessibilitySettings');
     } catch (e) {
       if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Lỗi: $e')),
       );
     }
   }
 
+  Future<void> openAppDetailsSettings() async {
+    try {
+      await channel.invokeMethod('openAppDetailsSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openBatteryOptimizationSettings() async {
+    try {
+      await channel.invokeMethod('openBatteryOptimizationSettings');
+    } catch (_) {}
+  }
+
+  Future<void> requestNotificationPermission() async {
+    try {
+      await channel.invokeMethod('requestNotificationPermission');
+      await checkSystemStatus();
+    } catch (_) {}
+  }
+
+  Widget _kpiChip(String label, String value, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFF131D33),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFF1F2D47)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSeatSearchCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.search, color: Color(0xFFDDB66B), size: 20),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'DÒ KINH THÀNH (SỨ TIẾT QUAN PHỦ)',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13.5,
+                      color: Color(0xFFDDB66B),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _seatSearchCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'Nhập tên nhân vật cần tìm...',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (v) => _startOverlaySeatSearch(v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: accessibilityEnabled && !_autoBusy
+                      ? () => _startOverlaySeatSearch(_seatSearchCtrl.text)
+                      : null,
+                  child: const Text('Tìm'),
+                ),
+              ],
+            ),
+            if (scheduler.seatSearchHistory.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final entry in scheduler.seatSearchHistory.take(5))
+                    ActionChip(
+                      label: Text(
+                        '${entry.query}: ${entry.result}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      onPressed: () {
+                        _seatSearchCtrl.text = entry.query;
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTaskTile(String taskName) {
+    final enabled = tasks[taskName] ?? false;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        children: [
+          SwitchListTile(
+            secondary: Icon(
+              Icons.task_alt,
+              color: enabled
+                  ? const Color(0xFFDDB66B)
+                  : const Color(0xFF475569),
+            ),
+            title: Text(taskName),
+            subtitle: (taskName == 'Bảng xếp hạng' ||
+                    taskName == 'Hòm thư' ||
+                    taskName == 'Thư viện' ||
+                    taskName == 'Trưng thu quan phủ' ||
+                    taskName == 'Tự ngồi phủ' ||
+                    taskName == 'Tự ngồi quan/thư/thương' ||
+                    taskName == 'Nhất kỵ đương thiên')
+                ? const Text(
+                    'Tùy chọn nâng cao',
+                    style: TextStyle(fontSize: 12),
+                  )
+                : null,
+            value: enabled,
+            onChanged: (value) async {
+              setState(() => tasks[taskName] = value);
+              await _saveSelectedTasks();
+            },
+          ),
+          if (enabled && _attemptInputs.containsKey(taskName))
+            _attemptLimitField(taskName, _attemptInputs[taskName]!),
+          if (enabled && taskName == 'Nhà lao') _prisonModeSelector(),
+          if (enabled && taskName == 'Tự ngồi phủ') _sitPhuSelector(),
+          if (enabled && taskName == 'Tự ngồi quan/thư/thương')
+            _sitInstitutesSelector(),
+          if (enabled && taskName == 'Nhất kỵ đương thiên') _nhatKySelector(),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'TLQLG',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: const Color(0xFF8B6508),
-        foregroundColor: Colors.white,
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            color: const Color(0xFFFFF3D6),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'TRUNG TÂM ĐIỀU KHIỂN',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+    final selectedProfileCount = profiles.where((p) => p.selected).length;
+    final enabledTaskCount = tasks.values.where((v) => v).length;
+
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'TRUNG TÂM ĐIỀU KHIỂN',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFFDDB66B),
+                        ),
+                      ),
                     ),
-                  ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: accessibilityEnabled
+                            ? const Color(0x2210B981)
+                            : const Color(0x22EF4444),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: accessibilityEnabled
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFEF4444),
+                        ),
+                      ),
+                      child: Text(
+                        accessibilityEnabled
+                            ? 'Trợ năng: Đã bật'
+                            : 'Trợ năng: Đang tắt',
+                        style: TextStyle(
+                          color: accessibilityEnabled
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFEF4444),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _kpiChip(
+                      'Hồ sơ chọn',
+                      '$selectedProfileCount/${profiles.length}',
+                      const Color(0xFFDDB66B),
+                    ),
+                    const SizedBox(width: 8),
+                    _kpiChip(
+                      'Nhiệm vụ',
+                      '$enabledTaskCount/${tasks.length}',
+                      const Color(0xFF818CF8),
+                    ),
+                    const SizedBox(width: 8),
+                    _kpiChip(
+                      'Trạng thái',
+                      _autoBusy ? 'Đang chạy' : 'Sẵn sàng',
+                      _autoBusy
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF94A3B8),
+                    ),
+                  ],
+                ),
+                if (!accessibilityEnabled) ...[
                   const SizedBox(height: 12),
-                  Text(
-                    accessibilityEnabled
-                        ? 'Trợ năng: Đã kết nối'
-                        : 'Trợ năng: Chưa kết nối',
-                    style: TextStyle(
-                      color: accessibilityEnabled
-                          ? Colors.green
-                          : Colors.red,
-                      fontWeight: FontWeight.bold,
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0x22F59E0B),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0x88F59E0B)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Chưa bật dịch vụ Trợ năng TLQLG',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFFBBF24),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Trên Android 13/14/15 (cài file APK ngoài): nếu nút bật Trợ năng bị mờ, hãy bấm "Mở chi tiết ứng dụng" → dấu 3 chấm góc trên phải → "Cho phép cài đặt bị hạn chế", sau đó bấm "CÀI ĐẶT TRỢ NĂNG" để bật TLQLG.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.4,
+                            color: Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: openAccessibilitySettings,
+                              icon: const Icon(Icons.accessibility_new, size: 18),
+                              label: const Text('CÀI ĐẶT TRỢ NĂNG'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: openAppDetailsSettings,
+                              icon: const Icon(Icons.app_settings_alt, size: 18),
+                              label: const Text('Mở chi tiết ứng dụng'),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  ElevatedButton(
-                    onPressed: openAccessibilitySettings,
-                    child: const Text('CÀI ĐẶT TRỢ NĂNG'),
+                ] else ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: openAccessibilitySettings,
+                        icon: const Icon(Icons.accessibility_new, size: 18),
+                        label: const Text('CÀI ĐẶT TRỢ NĂNG'),
+                      ),
+                      if (!ignoringBatteryOptimizations)
+                        OutlinedButton.icon(
+                          onPressed: openBatteryOptimizationSettings,
+                          icon: const Icon(Icons.battery_saver, size: 18),
+                          label: const Text('Tắt tối ưu pin'),
+                        ),
+                      if (androidSdkInt >= 33 && !notificationsEnabled)
+                        OutlinedButton.icon(
+                          onPressed: requestNotificationPermission,
+                          icon: const Icon(Icons.notifications_active, size: 18),
+                          label: const Text('Cấp quyền thông báo'),
+                        ),
+                    ],
                   ),
-                  ElevatedButton(
-                    onPressed: accessibilityEnabled
-                        ? testAutoTap
-                        : null,
-                    child: const Text('TEST AUTO TAP'),
-                  ),
-                  OutlinedButton(
-                    key: tapTestKey,
-                    onPressed: () {
-                      setState(() {
-                        tapTestCount++;
-                      });
-                    },
-                    child: Text('Tap count: $tapTestCount'),
-                  ),
-                  ElevatedButton(
-                    onPressed: accessibilityEnabled
-                        ? () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            try {
-                              final lines = await channel.invokeListMethod<String>(
-                                'testGameOCR',
-                              ).timeout(const Duration(seconds: 30));
-
-                              if (!context.mounted) return;
-
-                              await showDialog<void>(
-                                context: context,
-                                builder: (context) => AlertDialog(
-                                  title: Text('OCR: ${lines?.length ?? 0}'),
-                                  content: SingleChildScrollView(
-                                    child: SelectableText(
-                                      lines?.join('\n') ?? 'No text detected',
-                                    ),
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(context),
-                                      child: const Text('OK'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            } catch (e) {
-                              if (!mounted) return;
-                              messenger.showSnackBar(
-                                SnackBar(content: Text('Lỗi OCR: $e')),
-                              );
-                            }
-                          }
-                        : null,
-                    child: const Text('KIỂM THỬ OCR'),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      checkAccessibility();
-                      checkOverlay();
-                      checkScreenCapturePermission();
-                    },
-                    child: const Text('Kiểm tra kết nối'),
-                  ),
-                  if (needsScreenCapturePermission)
-                    OutlinedButton.icon(
+                ],
+                const SizedBox(height: 12),
+                if (needsScreenCapturePermission) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
                       onPressed: requestScreenCapturePermission,
                       icon: const Icon(Icons.screenshot),
-                      label: const Text('CẤP QUYỀN CHỤP MÀN HÌNH (ANDROID < 11)'),
+                      label: const Text(
+                        'CẤP QUYỀN CHỤP MÀN HÌNH (ANDROID < 11)',
+                      ),
                     ),
-                  OutlinedButton.icon(
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
                     onPressed: toggleOverlay,
                     icon: Icon(
                       overlayVisible ? Icons.layers_clear : Icons.layers,
@@ -1372,79 +2279,202 @@ class _HomePageState extends State<HomePage>
                               : 'BẬT NÚT NỔI TRÊN GAME',
                     ),
                   ),
-                  FilledButton(
-                    onPressed: accessibilityEnabled && !_autoBusy ? _startAuto : null,
-                    child: const Text('Chạy AUTO'),
-                  ),
-                  if (_autoBusy)
-                    OutlinedButton(onPressed: stopAuto, child: const Text('Dừng AUTO')),
-                  if (_autoMessage != null)
-                    Text(
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF4F46E5),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: accessibilityEnabled && !_autoBusy
+                            ? _startAuto
+                            : null,
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text(
+                          'Chạy AUTO',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    if (_autoBusy) ...[
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFEF4444),
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 12,
+                            horizontal: 14,
+                          ),
+                        ),
+                        onPressed: stopAuto,
+                        icon: const Icon(Icons.stop),
+                        label: const Text('Dừng AUTO'),
+                      ),
+                    ],
+                  ],
+                ),
+                if (_autoMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131D33),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF263656)),
+                    ),
+                    child: Text(
                       _autoMessage!,
-                      style: const TextStyle(color: Color(0xFF35270E)),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFFE2E8F0),
+                      ),
                     ),
-                  if (scheduler.activeTask != null) Text(scheduler.activeTask!),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          buildProfiles(),
-          const SizedBox(height: 16),
-          const Text(
-            'DANH SÁCH NHIỆM VỤ',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 8),
-          for (final task in tasks.entries)
-            Card(
-              child: Column(
-                children: [
-                  SwitchListTile(
-                    secondary: const Icon(
-                      Icons.task_alt,
-                      color: Color(0xFF8B6508),
-                    ),
-                    title: Text(task.key),
-                    subtitle: (task.key == 'Bảng xếp hạng' ||
-                            task.key == 'Hòm thư' ||
-                            task.key == 'Thư viện' ||
-                            task.key == 'Trưng thu quan phủ' ||
-                            task.key == 'Tự ngồi phủ' ||
-                            task.key == 'Tự ngồi quan/thư/thương' ||
-                            task.key == 'Nhất kỵ đương thiên')
-                        ? const Text('Tùy chọn mới (tự động nhận & ngồi)')
-                        : null,
-                    value: task.value,
-                    onChanged: (value) {
-                      setState(() => tasks[task.key] = value);
-                    },
                   ),
-                  if (task.value && _attemptInputs.containsKey(task.key))
-                    _attemptLimitField(task.key, _attemptInputs[task.key]!),
-                  if (task.value && task.key == 'Nhà lao')
-                    _prisonModeSelector(),
-                  if (task.value && task.key == 'Tự ngồi phủ')
-                    _sitPhuSelector(),
-                  if (task.value && task.key == 'Tự ngồi quan/thư/thương')
-                    _sitInstitutesSelector(),
-                  if (task.value && task.key == 'Nhất kỵ đương thiên')
-                    _nhatKySelector(),
                 ],
+                if (scheduler.activeTask != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Đang thực thi: ${scheduler.activeTask!}',
+                    style: const TextStyle(
+                      color: Color(0xFF10B981),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Công cụ kiểm thử & chẩn đoán',
+                    style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                  ),
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton(
+                          onPressed: accessibilityEnabled ? testAutoTap : null,
+                          child: const Text('TEST AUTO TAP'),
+                        ),
+                        OutlinedButton(
+                          key: tapTestKey,
+                          onPressed: () {
+                            setState(() => tapTestCount++);
+                          },
+                          child: Text('Tap count: $tapTestCount'),
+                        ),
+                        ElevatedButton(
+                          onPressed: accessibilityEnabled
+                              ? () async {
+                                  final messenger =
+                                      ScaffoldMessenger.of(context);
+                                  try {
+                                    final lines = await channel
+                                        .invokeListMethod<String>('testGameOCR')
+                                        .timeout(const Duration(seconds: 30));
+                                    if (!context.mounted) return;
+                                    await showDialog<void>(
+                                      context: context,
+                                      builder: (context) => AlertDialog(
+                                        title:
+                                            Text('OCR: ${lines?.length ?? 0}'),
+                                        content: SingleChildScrollView(
+                                          child: SelectableText(
+                                            lines?.join('\n') ??
+                                                'No text detected',
+                                          ),
+                                        ),
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () =>
+                                                Navigator.pop(context),
+                                            child: const Text('OK'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  } catch (e) {
+                                    if (!mounted) return;
+                                    messenger.showSnackBar(
+                                      SnackBar(content: Text('Lỗi OCR: $e')),
+                                    );
+                                  }
+                                }
+                              : null,
+                          child: const Text('KIỂM THỬ OCR'),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            checkAccessibility();
+                            checkOverlay();
+                            checkScreenCapturePermission();
+                            checkSystemStatus();
+                          },
+                          child: const Text('Kiểm tra kết nối'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildSeatSearchCard(),
+        const SizedBox(height: 16),
+        buildProfiles(),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'DANH SÁCH NHIỆM VỤ',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFDDB66B),
+                ),
               ),
             ),
+            TextButton(
+              onPressed: () async {
+                final allOn = tasks.values.every((v) => v);
+                setState(() {
+                  for (final k in tasks.keys) {
+                    tasks[k] = !allOn;
+                  }
+                });
+                await _saveSelectedTasks();
+              },
+              child: Text(
+                tasks.values.every((v) => v) ? 'Bỏ tất cả' : 'Chọn tất cả',
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        for (final group in _taskGroups) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 6),
+            child: Text(
+              group.title,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF94A3B8),
+              ),
+            ),
+          ),
+          for (final taskName in group.items) _buildTaskTile(taskName),
         ],
-      ),
+      ],
     );
   }
 }
-
-
-
-
-
-
-

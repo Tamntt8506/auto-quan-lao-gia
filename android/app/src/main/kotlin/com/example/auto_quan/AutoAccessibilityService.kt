@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.text.Normalizer
 
 class AutoAccessibilityService : AccessibilityService() {
 
@@ -142,8 +143,13 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun isGameWindowTitle(window: AccessibilityWindowInfo): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-        val title = window.title?.toString()?.trim() ?: return false
-        return title.replace(" ", "").equals("TaLàQuanLãoGia", ignoreCase = true)
+        val raw = window.title?.toString()?.trim() ?: return false
+        val folded = Normalizer.normalize(raw, Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace("đ", "d", ignoreCase = true)
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .lowercase()
+        return folded == "talaquanlaogia"
     }
 
     fun isOwnAppForeground(): Boolean {
@@ -160,59 +166,73 @@ class AutoAccessibilityService : AccessibilityService() {
     fun isGameForeground(): Boolean {
         val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         if (km?.isKeyguardLocked == true) {
+            android.util.Log.w("TLQLG_FG", "Blocked: keyguard locked")
             return false
         }
 
         var sawBlockingWindow = false
         var gameVisibleInWindows = false
+        var gameActiveOrFocused = false
         var gameLayer = -1
         var sawAnyWindows = false
         val (maxWidth, maxHeight) = getRealScreenBounds()
         val rect = Rect()
+        val debugSummary = StringBuilder()
         try {
             val activeWindows = windows
             if (!activeWindows.isNullOrEmpty()) {
                 sawAnyWindows = true
-                for (w in activeWindows) {
-                    val root = w.root
+                val metaList = activeWindows.map { w ->
+                    val root = try { w.root } catch (_: Exception) { null }
                     val pkg = root?.packageName?.toString()
                     recycleNodeCompat(root)
-                    if (pkg == GAME_PACKAGE ||
+                    val isGame = pkg == GAME_PACKAGE ||
                         (w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                            pkg.isNullOrBlank() &&
                             isGameWindowTitle(w))
-                    ) {
+                    if (isGame) {
                         gameVisibleInWindows = true
+                        if (w.isActive || w.isFocused) gameActiveOrFocused = true
                         if (w.layer > gameLayer) gameLayer = w.layer
-                        continue
                     }
+                    Triple(w, pkg, isGame)
+                }
+
+                for ((w, pkg, isGame) in metaList) {
+                    w.getBoundsInScreen(rect)
+                    debugSummary.append(
+                        "[t=${w.type} pkg=$pkg title=${w.title} l=${w.layer} a=${w.isActive} f=${w.isFocused} r=${rect.width()}x${rect.height()}] "
+                    )
+                    if (isGame) continue
                     if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
                         pkg == "com.android.systemui"
                     ) {
-                        w.getBoundsInScreen(rect)
-                        // Notification shade or lock overlay covers >= 50% screen height.
-                        if (rect.height() >= maxHeight * 0.50f && rect.width() >= maxWidth * 0.70f) {
+                        // Only treat SystemUI as blocking when actively focused (notification shade/dialog),
+                        // never for passive full-screen containers like Android 15 Bubbles! or ScreenDecor.
+                        val isActiveOverlay = w.isActive || w.isFocused
+                        if (isActiveOverlay &&
+                            rect.height() >= maxHeight * 0.50f &&
+                            rect.width() >= maxWidth * 0.70f
+                        ) {
                             sawBlockingWindow = true
                         }
                         continue
                     }
                     if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val aboveGame = w.isActive || w.isFocused ||
+                        (!gameActiveOrFocused && gameLayer >= 0 && w.layer > gameLayer)
                     if (pkg == packageName) {
-                        w.getBoundsInScreen(rect)
-                        // Own MainActivity fullscreen window (ignore small FloatingOverlayService bubble).
                         val ownFullscreen =
                             rect.width() >= maxWidth * 0.70f &&
                                 rect.height() >= maxHeight * 0.60f
-                        if (ownFullscreen && (w.isActive || w.layer >= gameLayer)) {
+                        if (ownFullscreen && aboveGame) {
                             sawBlockingWindow = true
                         }
                     } else if (!pkg.isNullOrBlank() && !isTransientSystemPackage(pkg)) {
-                        w.getBoundsInScreen(rect)
                         // Ignore tiny floating chat heads (e.g., Zalo bubble) over the game.
                         val coversMeaningfulArea =
                             rect.width() >= maxWidth * 0.45f &&
                                 rect.height() >= maxHeight * 0.30f
-                        if (coversMeaningfulArea && (w.isActive || w.layer >= gameLayer)) {
+                        if (coversMeaningfulArea && aboveGame) {
                             sawBlockingWindow = true
                         }
                     }
@@ -222,6 +242,7 @@ class AutoAccessibilityService : AccessibilityService() {
         }
 
         if (sawBlockingWindow) {
+            android.util.Log.w("TLQLG_FG", "Blocked by window: $debugSummary")
             return false
         }
         if (gameVisibleInWindows) {
@@ -243,9 +264,14 @@ class AutoAccessibilityService : AccessibilityService() {
         }
         if (rootPkg != null && !isTransientSystemPackage(rootPkg)) {
             foregroundPackage = rootPkg
+            android.util.Log.w("TLQLG_FG", "Not game rootPkg=$rootPkg windows=$debugSummary")
             return false
         }
-        return !sawAnyWindows && foregroundPackage == GAME_PACKAGE
+        val fallback = !sawAnyWindows && foregroundPackage == GAME_PACKAGE
+        if (!fallback) {
+            android.util.Log.w("TLQLG_FG", "Game not found sawAny=$sawAnyWindows fg=$foregroundPackage windows=$debugSummary")
+        }
+        return fallback
     }
 
     private fun getRealScreenBounds(): Pair<Float, Float> {
