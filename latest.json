@@ -1,10 +1,10 @@
 {
-    "version":  "1.0.86",
-    "buildNumber":  7043,
-    "releasedAt":  "2026-12-23T06:43:57Z",
-    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.86-arm64.apk",
-    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.86-armv7.apk",
-    "arm64Size":  37130670,
-    "armv7Size":  30931148,
-    "notes":  "Giữ sáng màn hình tự động khi chạy AUTO + OCR 720p nhanh 2.2x; sửa kẹt hồi chiêu Hoa An; sửa cuộn danh sách 40+ acc không đóng bảng + cắt ký tự mũi tên đuôi email; sửa thoát Quan Phủ \u0026 đóng chồng cửa sổ Chi tiết; bổ sung đầy đủ OCR Kinh Thành (Lưu Đày, Thông Thương, Nha Môn, Liên Minh, Ngân Hiệu, Xếp Hạng, Thảo Phạt, Binh Khố, Diễn Võ)."
+    "version":  "1.0.93",
+    "buildNumber":  7050,
+    "releasedAt":  "2026-12-23T09:45:34Z",
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.93-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.93-armv7.apk",
+    "arm64Size":  37196206,
+    "armv7Size":  30980300,
+    "notes":  "Nghiem thu truc tiep tren Galaxy A50: sua 1-cham thoat nut rong tren moi man; sua che tao mien phi Binh Kho (113/1 +); sua Thu Vien full den 20 cho VIP; sua Thong Thuong 10/10 Quoc Gia theo buoc chi phi; sua Ngan Hieu (dong huong dan + Chon Tri Ky + Tiep Dai); sua BXH Bai nhanh qua 3 bang; sua Quan Phu dong nhanh Thong tin cu diem; mo rong luot toan canh Kinh Thanh 8 buoc + bo nhan dien chu thu phap va doi tai khoan dao chieu."
 }
