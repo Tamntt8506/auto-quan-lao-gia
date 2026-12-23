@@ -4188,6 +4188,13 @@ void main() {
     expect(engine.matchesText('Pien NMink', 'Liên Minh'), isTrue);
     expect(engine.matchesText('HoangOung', 'Hoàng Cung'), isTrue);
     expect(engine.matchesText('Biuk Klo', 'Binh Khố'), isTrue);
+    expect(engine.matchesText('Buk Kuo', 'Binh Khố'), isTrue);
+    expect(engine.matchesText('Nha Mow', 'Nha Môn'), isTrue);
+    expect(engine.matchesText('Igân Hiệu', 'Ngân Hiệu'), isTrue);
+    expect(engine.matchesText('2Pien Nlink', 'Liên Minh'), isTrue);
+    expect(engine.matchesText('EXép Haug', 'Xếp Hạng'), isTrue);
+    expect(engine.matchesText('Thio Phạt', 'Thảo Phạt'), isTrue);
+    expect(engine.matchesText('Thong Thcomg', 'Thông Thương'), isTrue);
     expect(engine.matchesText('Chế tạo 1 ân', 'Chế tạo 1 lần'), isTrue);
 
     final messenger =

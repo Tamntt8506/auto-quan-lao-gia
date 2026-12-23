@@ -123,17 +123,17 @@ class GameEngine {
   static final Map<String, List<RegExp>> _stylizedAliases = {
     'hoang cung': [RegExp(r'^hoang\s*[co0]?c*un[gq]?$')],
     'thu vien': [RegExp(r'^th[uview]\s*vien$')],
-    'binh kho': [RegExp(r'^k?(?:binh|biuk|bick|buk+h?|buwk)\s*k[hkli]?[o0ai]+$')],
+    'binh kho': [RegExp(r'^k?(?:binh|biuk|bick|buk+h?|buwk)\s*k[hkliu]?[o0ai]+$')],
     'luu day': [RegExp(r'^(?:luu|peu|leu|pau)\s*d[aoe]?y$')],
     'nha lao': [RegExp(r'^nha\s*l[ao]+$')],
-    'nha mon': [RegExp(r'^nh[ao]\s*m[o0]n$')],
-    'ngan hieu': [RegExp(r'^(?:ng|mg|kg)[aou]+n?\s*h[il]?[eê]u$')],
-    'lien minh': [RegExp(r'^[lp][il][eê]n\s*n?min[hk]$')],
-    'dien vo': [RegExp(r'^d[il][eê]n\s*v[o0]$')],
+    'nha mon': [RegExp(r'^nh[ao]\s*m[o0][nw]$')],
+    'ngan hieu': [RegExp(r'^(?:ng|mg|kg|ig)[aou]+n?\s*h[il]?[eê]u$')],
+    'lien minh': [RegExp(r'^[0-9]?[lp][il][eê]n\s*n?[ml]in[hk]$')],
+    'dien vo': [RegExp(r'^d[il][eê.]?\s*v[o0]?$')],
     'tang kinh cac': [RegExp(r'^tang\s*kin[hk]+\s*c(?:[ao]c|k?s)$')],
-    'xep hang': [RegExp(r'^xep\s*h[ao]n[gq]$')],
-    'thao phat': [RegExp(r'^th[ao]+\s*phat$')],
-    'thong thuong': [RegExp(r'^[as]?t[hk][oeus](?:ns?|ng?)?\s*t[hk][euoik]+c?o?[mn]?g$')],
+    'xep hang': [RegExp(r'^[a-z]?xep\s*h[ao][nu][gq]$')],
+    'thao phat': [RegExp(r'^th[aoil]+\s*phat$')],
+    'thong thuong': [RegExp(r'^[as]?t[hk][oeus](?:ns?|ng?|mg?)?\s*t[hk][euoikc]+c?o?[mn]?g$')],
     'tham hoi': [RegExp(r'^s?th[ao]?m\s*h[o0][ij]?$')],
     'xuat phu': [RegExp(r'^xuat\s*ph[uv]$')],
     've phu': [RegExp(r'^ve\s*ph[uv]$')],
@@ -639,8 +639,10 @@ class GameEngine {
     final caseRows = items.where((item) => normalize(item.text) == normTarget).toList();
     if (caseRows.isNotEmpty) return caseRows;
     final canonTarget = _canonicalAccount(target);
-    String stripBoxIconPrefix(String raw) =>
-        raw.trim().replaceFirst(RegExp(r'^[0-9&@oOsSbBqQgG•·|]+\s+'), '');
+    String stripBoxIconPrefix(String raw) => raw
+        .trim()
+        .replaceFirst(RegExp(r'^[0-9&@oOsSbBqQgG•·|]+\s+'), '')
+        .replaceFirst(RegExp(r'\s+[vV<>^]$'), '');
     final canonRows = items.where((item) {
       if (_canonicalAccount(item.text) == canonTarget) return true;
       if (!allowBoxClip) return false;
@@ -2046,13 +2048,19 @@ class GameEngine {
         (outcome: _uncertainOutcome, confirmedAttempts: count);
     if (cancelled || !await openEstateBusiness()) return uncertain();
 
-    bool exhausted(List<GameText> screen) =>
-        _hasLabels(screen, ['Kinh doanh tư sản']) &&
-        screen.where((item) => foldVietnamese(item.text) == 'hoi phuc').length == 3;
     List<GameText> businessBtns(List<GameText> screen) => screen
         .where((item) => foldVietnamese(item.text) == 'kinh doanh')
         .toList()
       ..sort((a, b) => a.y.compareTo(b.y));
+    bool isRecoverBtn(GameText item) =>
+        RegExp(r'^h[o0][ijlt]\s*ph[uv][cs]\.?$').hasMatch(foldVietnamese(item.text));
+    bool hasCooldownTimer(GameText item) =>
+        RegExp(r'[0-9]{2}:[0-9]{2}:[0-9]{2}').hasMatch(foldVietnamese(item.text));
+    bool exhausted(List<GameText> screen) =>
+        _hasLabels(screen, ['Kinh doanh tư sản']) &&
+        businessBtns(screen).isEmpty &&
+        (screen.where(isRecoverBtn).length >= 2 ||
+            screen.where(hasCooldownTimer).length >= 3);
 
     var screen = await _waitForScreen((items) =>
         _hasLabels(items, ['Kinh doanh tư sản']) &&
@@ -3539,13 +3547,34 @@ class GameEngine {
         return await tapRecognizedText(before, 'Về Phủ') &&
             (await _waitForScreen(_isEstateHome)).isNotEmpty;
       }
-      if (!await tapGameBack()) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 650));
+      final backed = await tapGameBack();
+      if (!backed) {
+        final afterFail = await safeScan();
+        if (_isEstateHome(afterFail)) return true;
+        // On real devices, Thông tin cứ điểm popup has a red X rather than dragon back.
+        final infoPopup = afterFail
+            .where((i) => matchesText(i.text, 'Thông tin cứ điểm') && i.y < 700)
+            .firstOrNull;
+        if (infoPopup != null) {
+          final b = _quanPhuBounds(afterFail);
+          await gameGesture(b.width * 0.905, infoPopup.y);
+          await Future<void>.delayed(const Duration(milliseconds: 650));
+          continue;
+        }
+        return false;
+      }
+      // Wait cleanly for screen transition off the current Quan Phủ layer before looping.
+      final hadInfoPopup = before.any(
+        (i) => matchesText(i.text, 'Thông tin cứ điểm') && i.y < 700,
+      );
       final screen = await _waitForScreen(
         (items) =>
             _isEstateHome(items) ||
             _hasLabels(items, ['Về Phủ', 'Kinh Thành']) ||
-            _isQuanPhuScreen(items),
+            (hadInfoPopup &&
+                !items.any(
+                  (i) => matchesText(i.text, 'Thông tin cứ điểm') && i.y < 700,
+                )),
         timeout: const Duration(seconds: 4),
       );
       if (_isEstateHome(screen)) return true;
@@ -3553,9 +3582,8 @@ class GameEngine {
         return await tapRecognizedText(screen, 'Về Phủ') &&
             (await _waitForScreen(_isEstateHome)).isNotEmpty;
       }
-      if (!_isQuanPhuScreen(screen)) break;
     }
-    return false;
+    return _isEstateHome(await safeScan());
   }
 
   Future<bool> _dismissQuanPhuReward(List<GameText> screen) async {
@@ -4891,6 +4919,18 @@ class GameEngine {
         }
       }
 
+      // Fallback: Lưu Đày's red notification dot often obscures "Lưu", leaving "Đày"/"uay"
+      // right above Thông Thương / Nha Môn in the mid-right Kinh Thành viewport.
+      if (foldVietnamese(task) == 'luu day') {
+        final partial = screen.where((item) {
+          if (item.y < screenH * 0.36 || item.y > screenH * 0.48) return false;
+          final f = foldVietnamese(item.text);
+          return f == 'day' || f == 'uay' || f == 'luu';
+        }).firstOrNull;
+        if (partial != null) {
+          return (item: partial, tapX: partial.x, tapY: partial.y);
+        }
+      }
       // Fallback: relaxed contains match inside the playable city map band.
       for (final target in targets) {
         final folded = foldVietnamese(target);
@@ -5095,13 +5135,15 @@ class GameEngine {
               times.first.y + (times.last.y - times.first.y) * 0.35;
           swipe = (x: times.first.x, top: targetTop, bottom: times.last.y);
         } else if (names.length >= 3) {
-          // When a 3rd row is visible below times.last (its timestamp clipped),
-          // advance ~1.65 rows while staying safely inside the dropdown viewport.
-          final span = times.last.y - times.first.y;
+          // Only extend swipe bottom to a visible 3rd row's username below times.last,
+          // never past the visible dropdown container (which would tap outside and close it).
+          final lastVisibleY = names
+              .map((n) => n.y)
+              .fold<double>(times.last.y, (a, b) => b > a ? b : a);
           swipe = (
             x: times.first.x,
-            top: (times.first.y - span * 0.20).clamp(0.0, times.first.y),
-            bottom: times.last.y + span * 0.45,
+            top: times.first.y,
+            bottom: lastVisibleY,
           );
         } else {
           swipe = (x: times.first.x, top: times.first.y, bottom: times.last.y);
@@ -5470,22 +5512,28 @@ class GameEngine {
         await Future<void>.delayed(const Duration(milliseconds: 550));
         continue;
       }
-      final modalHeader = screen.where((i) {
+      // Prioritize inner/frontmost modals (e.g. "Chi tiết" item card or "Nội dung thư")
+      // before outer backdrop modals ("Chi tiết hoạt động", "Thư tín").
+      final innerModalHeader = screen.where((i) {
         final t = foldVietnamese(i.text);
-        return t == 'thu tin' ||
-            t == 'noi dung thu' ||
-            t == 'chi tiet hoat dong' ||
-            t == 'chi tiet quy tac' ||
-            t == 'thong tin tai khoan' ||
-            t == 'chon mon khach';
+        return t == 'chi tiet' || t == 'noi dung thu';
       }).firstOrNull;
+      final modalHeader = innerModalHeader ??
+          screen.where((i) {
+            final t = foldVietnamese(i.text);
+            return t == 'thu tin' ||
+                t == 'chi tiet hoat dong' ||
+                t == 'chi tiet quy tac' ||
+                t == 'thong tin tai khoan' ||
+                t == 'chon mon khach';
+          }).firstOrNull;
       if (modalHeader != null) {
         final exit = _resolveLabelMatches(screen, 'Xuất Phủ').firstOrNull?.item;
         final maxR = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
         final width = exit != null && exit.right > 0
             ? exit.right * 1.02
             : (maxR > 480 ? maxR : 720.0);
-        await gameGesture(width * 0.915, modalHeader.y);
+        await gameGesture(width * 0.905, modalHeader.y);
         await Future<void>.delayed(const Duration(milliseconds: 550));
         continue;
       }
@@ -5537,15 +5585,20 @@ class GameEngine {
       } else if (attempt.isEven) {
         // Most game sub-screens (Binh khố, Thư viện, Nhà lao, etc.) exit via top-right dragon back.
         if (!await tapGameBack() && !await closeDialog() && screen.isNotEmpty) {
+          final recheck = await tryScan();
+          if (_isEstateHome(recheck)) return true;
           final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
           final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
-          await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.75);
+          // Tap neutral sky zone (0.36*H), never 0.75*H which hits Trận Chí Tôn / Hoa An.
+          await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.36);
         }
       } else if (!await closeDialog()) {
         if (!await tapGameBack() && screen.isNotEmpty) {
+          final recheck = await tryScan();
+          if (_isEstateHome(recheck)) return true;
           final maxX = screen.map((e) => e.right).reduce((a, b) => a > b ? a : b);
           final maxY = screen.map((e) => e.y).reduce((a, b) => a > b ? a : b);
-          await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.75);
+          await gameGesture((maxX * 0.5).clamp(200.0, 540.0), maxY * 0.36);
         }
       }
       await Future<void>.delayed(const Duration(milliseconds: 550));
