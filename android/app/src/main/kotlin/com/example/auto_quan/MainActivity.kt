@@ -471,6 +471,24 @@ class MainActivity : FlutterActivity() {
                     result.success(ok)
                 }
 
+                "openUrl" -> {
+                    val rawUrl = (call.argument<String>("url") ?: "").trim()
+                    val ok = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    result.success(ok)
+                }
+
                 "isIgnoringBatteryOptimizations" -> {
                     val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager

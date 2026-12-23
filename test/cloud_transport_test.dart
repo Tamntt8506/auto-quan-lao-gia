@@ -212,4 +212,109 @@ void main() {
       await server.close(force: true);
     }
   });
+
+  test('HttpCloudTransport parses multi-runner snapshot and executes remote account CRUD + runAccount', () async {
+    String? lastMethod;
+    String? lastPath;
+    Map<String, dynamic>? lastBody;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      lastMethod = req.method;
+      lastPath = req.uri.path;
+      final raw = await utf8.decoder.bind(req).join();
+      lastBody = raw.isNotEmpty ? Map<String, dynamic>.from(jsonDecode(raw) as Map) : null;
+      req.response.headers.contentType = ContentType.json;
+      if (req.uri.path == '/api/remote/snapshot') {
+        req.response.write(jsonEncode({
+          'deviceId': 'run_01',
+          'name': 'Redroid #1',
+          'status': 'Sẵn sàng',
+          'lastSeenMs': DateTime.now().millisecondsSinceEpoch,
+          'progress': ['anhthi (S565): Hoàn tất'],
+          'kpi': {
+            'totalAccounts': 2,
+            'enabledAccounts': 1,
+            'onlineRunners': 1,
+            'totalRunners': 2,
+            'maxAccounts': 100,
+          },
+          'runners': [
+            {
+              'id': 'run_01',
+              'name': 'Redroid #1',
+              'platform': 'Redroid',
+              'online': true,
+              'status': 'Sẵn sàng',
+              'accessibilityEnabled': true,
+              'wsScrcpyUrl': 'https://cloud.example.com/scrcpy/#!action=stream&udid=redroid-1:5555',
+            },
+          ],
+          'accounts': [
+            {
+              'id': 'acc_1',
+              'username': 'anhthi',
+              'server': 565,
+              'character': 'VÔ PHÚC TỬ',
+              'groupName': 'Chính',
+              'assignedRunnerId': 'run_01',
+              'assignedRunnerName': 'Redroid #1',
+              'enabled': true,
+              'runsToday': 2,
+              'runsPerDay': 10,
+              'configSource': 'Theo nhóm',
+              'lastRunStatus': 'Hoàn tất',
+            },
+          ],
+          'groups': [
+            {'id': 'grp_1', 'name': 'Chính', 'accountCount': 1, 'enabledCount': 1},
+          ],
+        }));
+      } else {
+        req.response.write(jsonEncode({'ok': true, 'added': 1}));
+      }
+      await req.response.close();
+    });
+
+    try {
+      final transport = HttpCloudTransport(
+        CloudConnectionConfig(
+          serverUrl: 'http://127.0.0.1:${server.port}',
+          runnerToken: 'tlqlg_run_test',
+        ),
+      );
+      final snap = await transport.fetchSnapshot();
+      expect(snap.runners.length, 1);
+      expect(snap.runners.first.wsScrcpyUrl, contains('redroid-1:5555'));
+      expect(snap.accounts.length, 1);
+      expect(snap.accounts.first.username, 'anhthi');
+      expect(snap.kpi?.onlineRunners, 1);
+
+      await transport.addAccount(
+        username: 'cuong26092007',
+        server: 565,
+        groupName: 'Chính',
+        assignedRunnerId: 'run_01',
+      );
+      expect(lastMethod, 'POST');
+      expect(lastPath, '/api/remote/accounts');
+      expect(lastBody?['username'], 'cuong26092007');
+
+      await transport.updateAccount('acc_1', enabled: false);
+      expect(lastMethod, 'PATCH');
+      expect(lastPath, '/api/remote/accounts/acc_1');
+      expect(lastBody?['enabled'], isFalse);
+
+      await transport.runAccount('acc_1', deviceId: 'run_01');
+      expect(lastMethod, 'POST');
+      expect(lastPath, '/api/remote/command');
+      expect(lastBody?['action'], 'run_account');
+      expect(lastBody?['accountId'], 'acc_1');
+
+      await transport.deleteAccount('acc_1');
+      expect(lastMethod, 'DELETE');
+      expect(lastPath, '/api/remote/accounts/acc_1');
+    } finally {
+      await server.close(force: true);
+    }
+  });
 }

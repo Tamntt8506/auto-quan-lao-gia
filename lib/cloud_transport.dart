@@ -155,7 +155,7 @@ class CloudSyncBundle {
 }
 
 /// Real HTTP implementation of [RemoteTransport] talking to TLQLG Cloud Server
-/// (`/api/remote/snapshot` & `/api/remote/command`).
+/// (`/api/remote/snapshot`, `/api/remote/command`, `/api/remote/accounts`).
 class HttpCloudTransport implements RemoteTransport {
   final CloudConnectionConfig config;
   final Duration pollInterval;
@@ -167,6 +167,45 @@ class HttpCloudTransport implements RemoteTransport {
     this.requestTimeout = const Duration(seconds: 10),
   });
 
+  Future<RemoteSnapshot> fetchSnapshot() async {
+    final data = await _requestJson('GET', '/api/remote/snapshot');
+    final lastSeenMs = data['lastSeenMs'] is num
+        ? (data['lastSeenMs'] as num).toInt()
+        : 0;
+    final progress = ((data['progress'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final runners = ((data['runners'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => RemoteRunnerInfo.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    final accounts = ((data['accounts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => RemoteAccountInfo.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    final groups = ((data['groups'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => RemoteGroupInfo.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+    final kpi = data['kpi'] is Map
+        ? RemoteKpi.fromJson(Map<String, dynamic>.from(data['kpi'] as Map))
+        : null;
+
+    return RemoteSnapshot(
+      deviceId: data['deviceId'] as String? ?? '',
+      name: data['name'] as String? ?? 'TLQLG Cloud Runner',
+      status: data['status'] as String? ?? 'Đang kết nối',
+      lastSeen: lastSeenMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(lastSeenMs)
+          : DateTime.now(),
+      progress: progress,
+      runners: runners,
+      accounts: accounts,
+      groups: groups,
+      kpi: kpi,
+    );
+  }
+
   @override
   Stream<RemoteSnapshot> watch() {
     late StreamController<RemoteSnapshot> controller;
@@ -176,25 +215,9 @@ class HttpCloudTransport implements RemoteTransport {
     Future<void> fetchOnce() async {
       if (!active || controller.isClosed) return;
       try {
-        final data = await _requestJson('GET', '/api/remote/snapshot');
+        final snap = await fetchSnapshot();
         if (!active || controller.isClosed) return;
-        final lastSeenMs = data['lastSeenMs'] is num
-            ? (data['lastSeenMs'] as num).toInt()
-            : 0;
-        final progress = ((data['progress'] as List?) ?? const [])
-            .map((e) => e.toString())
-            .toList();
-        controller.add(
-          RemoteSnapshot(
-            deviceId: data['deviceId'] as String? ?? '',
-            name: data['name'] as String? ?? 'TLQLG Cloud Runner',
-            status: data['status'] as String? ?? 'Đang kết nối',
-            lastSeen: lastSeenMs > 0
-                ? DateTime.fromMillisecondsSinceEpoch(lastSeenMs)
-                : DateTime.now(),
-            progress: progress,
-          ),
-        );
+        controller.add(snap);
       } catch (e) {
         if (!active || controller.isClosed) return;
         controller.addError(e);
@@ -221,6 +244,57 @@ class HttpCloudTransport implements RemoteTransport {
       '/api/remote/command',
       body: {'deviceId': deviceId, 'action': action},
     );
+  }
+
+  Future<void> runAccount(String accountId, {String? deviceId}) async {
+    await _requestJson(
+      'POST',
+      '/api/remote/command',
+      body: {
+        'action': 'run_account',
+        'accountId': accountId,
+        if (deviceId != null && deviceId.isNotEmpty) 'deviceId': deviceId,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> addAccount({
+    required String username,
+    required int server,
+    String character = '',
+    String groupName = '',
+    String? assignedRunnerId,
+  }) => _requestJson(
+    'POST',
+    '/api/remote/accounts',
+    body: {
+      'username': username.trim(),
+      'server': server,
+      'character': character.trim(),
+      if (groupName.trim().isNotEmpty) 'groupName': groupName.trim(),
+      if (assignedRunnerId != null && assignedRunnerId.trim().isNotEmpty)
+        'assignedRunnerId': assignedRunnerId.trim(),
+    },
+  );
+
+  Future<void> updateAccount(
+    String accountId, {
+    bool? enabled,
+    String? assignedRunnerId,
+    bool clearAssignedRunner = false,
+  }) async {
+    final body = <String, dynamic>{};
+    if (enabled != null) body['enabled'] = enabled;
+    if (clearAssignedRunner) {
+      body['assignedRunnerId'] = '';
+    } else if (assignedRunnerId != null) {
+      body['assignedRunnerId'] = assignedRunnerId;
+    }
+    await _requestJson('PATCH', '/api/remote/accounts/$accountId', body: body);
+  }
+
+  Future<void> deleteAccount(String accountId) async {
+    await _requestJson('DELETE', '/api/remote/accounts/$accountId');
   }
 
   Future<Map<String, dynamic>> _requestJson(

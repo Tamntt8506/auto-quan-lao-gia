@@ -14,16 +14,161 @@ abstract class RemoteTransport {
   Future<void> command(String deviceId, String action);
 }
 
+class RemoteRunnerInfo {
+  final String id;
+  final String name;
+  final String platform;
+  final bool online;
+  final String status;
+  final String? activeAccount;
+  final String? activeTask;
+  final bool accessibilityEnabled;
+  final int lastSeenMs;
+  final String wsScrcpyUrl;
+  final List<String> progressLines;
+
+  const RemoteRunnerInfo({
+    required this.id,
+    required this.name,
+    this.platform = 'CloudPhone',
+    this.online = false,
+    this.status = '',
+    this.activeAccount,
+    this.activeTask,
+    this.accessibilityEnabled = false,
+    this.lastSeenMs = 0,
+    this.wsScrcpyUrl = '',
+    this.progressLines = const [],
+  });
+
+  factory RemoteRunnerInfo.fromJson(Map<String, dynamic> j) => RemoteRunnerInfo(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? 'Cloud Runner',
+        platform: j['platform'] as String? ?? 'CloudPhone',
+        online: j['online'] as bool? ?? false,
+        status: j['status'] as String? ?? '',
+        activeAccount: j['activeAccount'] as String?,
+        activeTask: j['activeTask'] as String?,
+        accessibilityEnabled: j['accessibilityEnabled'] as bool? ?? false,
+        lastSeenMs: j['lastSeenMs'] is num ? (j['lastSeenMs'] as num).toInt() : 0,
+        wsScrcpyUrl: (j['wsScrcpyUrl'] as String? ?? '').trim(),
+        progressLines: ((j['progressLines'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+      );
+}
+
+class RemoteAccountInfo {
+  final String id;
+  final String username;
+  final int server;
+  final String character;
+  final String groupName;
+  final String? assignedRunnerId;
+  final String assignedRunnerName;
+  final bool enabled;
+  final int runsToday;
+  final int runsPerDay;
+  final String configSource;
+  final String lastRunStatus;
+
+  const RemoteAccountInfo({
+    required this.id,
+    required this.username,
+    required this.server,
+    this.character = '',
+    this.groupName = '',
+    this.assignedRunnerId,
+    this.assignedRunnerName = '',
+    this.enabled = true,
+    this.runsToday = 0,
+    this.runsPerDay = 4,
+    this.configSource = 'Mặc định',
+    this.lastRunStatus = '',
+  });
+
+  factory RemoteAccountInfo.fromJson(Map<String, dynamic> j) => RemoteAccountInfo(
+        id: j['id'] as String? ?? '',
+        username: j['username'] as String? ?? '',
+        server: j['server'] is num ? (j['server'] as num).toInt() : 1,
+        character: (j['character'] as String? ?? '').trim(),
+        groupName: (j['groupName'] as String? ?? '').trim(),
+        assignedRunnerId: j['assignedRunnerId'] as String?,
+        assignedRunnerName: (j['assignedRunnerName'] as String? ?? '').trim(),
+        enabled: j['enabled'] as bool? ?? true,
+        runsToday: j['runsToday'] is num ? (j['runsToday'] as num).toInt() : 0,
+        runsPerDay: j['runsPerDay'] is num ? (j['runsPerDay'] as num).toInt() : 4,
+        configSource: (j['configSource'] as String? ?? 'Mặc định').trim(),
+        lastRunStatus: (j['lastRunStatus'] as String? ?? '').trim(),
+      );
+}
+
+class RemoteGroupInfo {
+  final String id;
+  final String name;
+  final String? assignedRunnerId;
+  final int accountCount;
+  final int enabledCount;
+
+  const RemoteGroupInfo({
+    required this.id,
+    required this.name,
+    this.assignedRunnerId,
+    this.accountCount = 0,
+    this.enabledCount = 0,
+  });
+
+  factory RemoteGroupInfo.fromJson(Map<String, dynamic> j) => RemoteGroupInfo(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        assignedRunnerId: j['assignedRunnerId'] as String?,
+        accountCount: j['accountCount'] is num ? (j['accountCount'] as num).toInt() : 0,
+        enabledCount: j['enabledCount'] is num ? (j['enabledCount'] as num).toInt() : 0,
+      );
+}
+
+class RemoteKpi {
+  final int totalAccounts;
+  final int enabledAccounts;
+  final int onlineRunners;
+  final int totalRunners;
+  final int maxAccounts;
+
+  const RemoteKpi({
+    this.totalAccounts = 0,
+    this.enabledAccounts = 0,
+    this.onlineRunners = 0,
+    this.totalRunners = 0,
+    this.maxAccounts = 100,
+  });
+
+  factory RemoteKpi.fromJson(Map<String, dynamic> j) => RemoteKpi(
+        totalAccounts: j['totalAccounts'] is num ? (j['totalAccounts'] as num).toInt() : 0,
+        enabledAccounts: j['enabledAccounts'] is num ? (j['enabledAccounts'] as num).toInt() : 0,
+        onlineRunners: j['onlineRunners'] is num ? (j['onlineRunners'] as num).toInt() : 0,
+        totalRunners: j['totalRunners'] is num ? (j['totalRunners'] as num).toInt() : 0,
+        maxAccounts: j['maxAccounts'] is num ? (j['maxAccounts'] as num).toInt() : 100,
+      );
+}
+
 class RemoteSnapshot {
   final String deviceId, name, status;
   final DateTime lastSeen;
   final List<String> progress;
+  final List<RemoteRunnerInfo> runners;
+  final List<RemoteAccountInfo> accounts;
+  final List<RemoteGroupInfo> groups;
+  final RemoteKpi? kpi;
   const RemoteSnapshot({
     required this.deviceId,
     required this.name,
     required this.status,
     required this.lastSeen,
     this.progress = const [],
+    this.runners = const [],
+    this.accounts = const [],
+    this.groups = const [],
+    this.kpi,
   });
 }
 
@@ -90,6 +235,8 @@ class _AutoModeShellState extends State<AutoModeShell> {
   LocalAppInfo? _localAppInfo;
   AppUpdateRelease? _availableUpdate;
   bool _checkingUpdate = false;
+  RemoteSnapshot? _manualRemoteSnapshot;
+  bool _refreshingRemote = false;
 
   RemoteTransport? get _effectiveTransport =>
       widget.transport ?? _cloudTransport;
@@ -465,6 +612,305 @@ class _AutoModeShellState extends State<AutoModeShell> {
     try {
       await _channel.invokeMethod(method);
     } catch (_) {}
+  }
+
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    bool opened = false;
+    try {
+      opened = await _channel.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+    } catch (_) {}
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không mở được trình duyệt. Link: $url')),
+      );
+    }
+  }
+
+  Future<void> _refreshRemoteSnapshot() async {
+    final http = _cloudTransport;
+    if (http == null || _refreshingRemote) return;
+    setState(() => _refreshingRemote = true);
+    try {
+      final snap = await http.fetchSnapshot();
+      if (mounted) setState(() => _manualRemoteSnapshot = snap);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không tải được trạng thái Cloud: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _refreshingRemote = false);
+    }
+  }
+
+  Future<void> _showAddCloudAccountDialog(RemoteSnapshot? snap) async {
+    final http = _cloudTransport;
+    if (http == null) return;
+    final userCtrl = TextEditingController();
+    final serverCtrl = TextEditingController(text: '565');
+    final charCtrl = TextEditingController();
+    final groupCtrl = TextEditingController();
+    String selectedRunnerId = '';
+    final runners = snap?.runners ?? const <RemoteRunnerInfo>[];
+    final groups = snap?.groups ?? const <RemoteGroupInfo>[];
+    bool submitting = false;
+    String? errMsg;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.person_add_alt_1, color: Color(0xFFDDB66B), size: 22),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Thêm tài khoản lên Cloud',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: userCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên đăng nhập / Email game *',
+                    hintText: 'VD: anhthi hoặc user@gmail.com',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: serverCtrl,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(
+                    labelText: 'Server (số) *',
+                    hintText: 'VD: 565',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: charCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên nhân vật (tùy chọn)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: groupCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nhóm acc (tùy chọn)',
+                    hintText: 'VD: S565 Chính hoặc Clone 1',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                if (groups.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final g in groups)
+                        ActionChip(
+                          label: Text(g.name, style: const TextStyle(fontSize: 11.5)),
+                          onPressed: () => setDlgState(() => groupCtrl.text = g.name),
+                        ),
+                    ],
+                  ),
+                ],
+                if (runners.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedRunnerId,
+                    decoration: const InputDecoration(
+                      labelText: 'Gán máy ảo chạy cố định',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Tự động chọn máy ảo rảnh'),
+                      ),
+                      for (final r in runners)
+                        DropdownMenuItem(
+                          value: r.id,
+                          child: Text(
+                            '${r.name} (${r.online ? 'Online' : 'Offline'})',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) => setDlgState(() => selectedRunnerId = v ?? ''),
+                  ),
+                ],
+                if (errMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    errMsg!,
+                    style: const TextStyle(color: Color(0xFFEF4444), fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.pop(dialogCtx),
+              child: const Text('Hủy'),
+            ),
+            FilledButton.icon(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final u = userCtrl.text.trim();
+                      final s = int.tryParse(serverCtrl.text.trim()) ?? 0;
+                      if (u.isEmpty || s <= 0) {
+                        setDlgState(() => errMsg = 'Vui lòng nhập Tên tài khoản và số Server hợp lệ.');
+                        return;
+                      }
+                      setDlgState(() {
+                        submitting = true;
+                        errMsg = null;
+                      });
+                      try {
+                        await http.addAccount(
+                          username: u,
+                          server: s,
+                          character: charCtrl.text.trim(),
+                          groupName: groupCtrl.text.trim(),
+                          assignedRunnerId: selectedRunnerId.isEmpty ? null : selectedRunnerId,
+                        );
+                        if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                        await _refreshRemoteSnapshot();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Đã thêm $u (S$s) lên TLQLG Cloud.')),
+                          );
+                        }
+                      } catch (e) {
+                        setDlgState(() {
+                          submitting = false;
+                          errMsg = 'Không thêm được: $e';
+                        });
+                      }
+                    },
+              icon: const Icon(Icons.cloud_upload, size: 18),
+              label: Text(submitting ? 'Đang lưu...' : 'Thêm lên Cloud'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runCloudAccount(RemoteAccountInfo acc) async {
+    final http = _cloudTransport;
+    if (http == null || busy) return;
+    setState(() => busy = true);
+    try {
+      await http.runAccount(acc.id, deviceId: acc.assignedRunnerId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Đã gửi lệnh chạy ${acc.username} (S${acc.server}) trên Cloud.')),
+        );
+      }
+      await _refreshRemoteSnapshot();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không gửi được lệnh: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _toggleCloudAccount(RemoteAccountInfo acc, bool enabled) async {
+    final http = _cloudTransport;
+    if (http == null) return;
+    try {
+      await http.updateAccount(acc.id, enabled: enabled);
+      await _refreshRemoteSnapshot();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không cập nhật được trạng thái: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _assignCloudAccountRunner(
+    RemoteAccountInfo acc,
+    String? runnerId,
+  ) async {
+    final http = _cloudTransport;
+    if (http == null) return;
+    try {
+      await http.updateAccount(
+        acc.id,
+        assignedRunnerId: runnerId,
+        clearAssignedRunner: runnerId == null || runnerId.isEmpty,
+      );
+      await _refreshRemoteSnapshot();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không gán được máy ảo: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteCloudAccount(RemoteAccountInfo acc) async {
+    final http = _cloudTransport;
+    if (http == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa tài khoản khỏi Cloud?'),
+        content: Text('Xóa ${acc.username} (S${acc.server}) khỏi danh sách Cloud?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xóa'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await http.deleteAccount(acc.id);
+      await _refreshRemoteSnapshot();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không xóa được: $e')),
+        );
+      }
+    }
   }
 
   String _formatTime(int ms) {
@@ -887,6 +1333,13 @@ class _AutoModeShellState extends State<AutoModeShell> {
                     icon: const Icon(Icons.sync, size: 18),
                     label: const Text('Đồng bộ từ Cloud'),
                   ),
+                  if (_cloudConfig.isConfigured)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          _openExternalUrl(_cloudConfig.normalizedBaseUrl),
+                      icon: const Icon(Icons.open_in_browser, size: 18),
+                      label: const Text('Mở Web Dashboard'),
+                    ),
                 ],
               ),
             ],
@@ -928,71 +1381,458 @@ class _AutoModeShellState extends State<AutoModeShell> {
     );
   }
 
+  Widget _kpiTile(String label, String value, Color accent) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF131D33),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: accent.withValues(alpha: 0.35)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+              ),
+            ],
+          ),
+        ),
+      );
+
   Widget remote() => StreamBuilder<RemoteSnapshot>(
         stream: _effectiveTransport?.watch(),
         builder: (context, snapshot) {
-          final d = snapshot.data;
+          final d = snapshot.data ?? _manualRemoteSnapshot;
           final online = d != null &&
               !snapshot.hasError &&
-              DateTime.now().difference(d.lastSeen).inSeconds < 30;
+              (d.runners.any((r) => r.online) ||
+                  DateTime.now().difference(d.lastSeen).inSeconds < 30);
+          final kpi = d?.kpi;
+          final onlineCount = kpi?.onlineRunners ??
+              (d?.runners.where((r) => r.online).length ?? (online ? 1 : 0));
+          final totalRunners = kpi?.totalRunners ??
+              (d?.runners.isNotEmpty == true ? d!.runners.length : (d != null && d.deviceId.isNotEmpty ? 1 : 0));
+          final enabledAccs = kpi?.enabledAccounts ??
+              (d?.accounts.where((a) => a.enabled).length ?? 0);
+          final totalAccs = kpi?.totalAccounts ?? (d?.accounts.length ?? 0);
+          final isHttpCloud = _cloudTransport != null;
+
+          if (tab == 1) {
+            final runners = d?.runners ?? const <RemoteRunnerInfo>[];
+            return ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'MÁY ẢO & THIẾT BỊ RUNNER',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: Color(0xFFDDB66B),
+                        ),
+                      ),
+                    ),
+                    if (isHttpCloud)
+                      TextButton.icon(
+                        onPressed: _refreshingRemote ? null : _refreshRemoteSnapshot,
+                        icon: const Icon(Icons.refresh, size: 17),
+                        label: const Text('Làm mới'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (runners.isEmpty)
+                  panel(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            online ? Icons.cloud_done : Icons.cloud_off,
+                            color: online
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFF94A3B8),
+                          ),
+                          title: Text(d?.name ?? 'Chưa có thiết bị Runner'),
+                          subtitle: Text(
+                            d?.status ?? 'Hãy kết nối thiết bị/Cloud Phone vào máy chủ TLQLG Cloud.',
+                          ),
+                        ),
+                        if (_cloudConfig.isConfigured)
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                _openExternalUrl(_cloudConfig.normalizedBaseUrl),
+                            icon: const Icon(Icons.open_in_browser, size: 18),
+                            label: const Text('Mở Web Dashboard quản lý máy ảo'),
+                          ),
+                      ],
+                    ),
+                  )
+                else
+                  for (final r in runners)
+                    panel(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                r.online ? Icons.phone_android : Icons.phonelink_off,
+                                color: r.online
+                                    ? const Color(0xFF10B981)
+                                    : const Color(0xFF94A3B8),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      r.name,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${r.online ? 'Online' : 'Ngoại tuyến'} · ${r.platform} · Trợ năng: ${r.accessibilityEnabled ? 'Bật' : 'Tắt'}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF94A3B8),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            r.activeTask != null
+                                ? 'Đang chạy: ${r.activeAccount ?? ''} · ${r.activeTask}'
+                                : (r.status.isNotEmpty ? r.status : 'Sẵn sàng'),
+                            style: const TextStyle(fontSize: 13.5),
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: !busy ? () => send(r.id, 'start') : null,
+                                icon: const Icon(Icons.play_arrow, size: 18),
+                                label: const Text('Chạy'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: !busy ? () => send(r.id, 'pause') : null,
+                                icon: const Icon(Icons.stop, size: 18),
+                                label: const Text('Dừng'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: !busy ? () => send(r.id, 'sync') : null,
+                                icon: const Icon(Icons.sync, size: 18),
+                                label: const Text('Đồng bộ'),
+                              ),
+                              if (r.wsScrcpyUrl.isNotEmpty)
+                                OutlinedButton.icon(
+                                  onPressed: () => _openExternalUrl(r.wsScrcpyUrl),
+                                  icon: const Icon(
+                                    Icons.screen_share_outlined,
+                                    size: 18,
+                                    color: Color(0xFFDDB66B),
+                                  ),
+                                  label: const Text('Mở màn hình game'),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+              ],
+            );
+          }
+
+          if (tab == 2) {
+            final accounts = d?.accounts ?? const <RemoteAccountInfo>[];
+            final runners = d?.runners ?? const <RemoteRunnerInfo>[];
+            return ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: isHttpCloud
+                            ? () => _showAddCloudAccountDialog(d)
+                            : null,
+                        icon: const Icon(Icons.person_add_alt_1, size: 18),
+                        label: const Text('Thêm acc lên Cloud'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: isHttpCloud && !_refreshingRemote
+                          ? _refreshRemoteSnapshot
+                          : null,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Tải lại'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (accounts.isEmpty)
+                  panel(
+                    const Text(
+                      'Chưa có tài khoản nào trên Cloud. Bấm "Thêm acc lên Cloud" ở trên để thêm tài khoản chạy thử từ xa.',
+                      style: TextStyle(color: Color(0xFF94A3B8)),
+                    ),
+                  )
+                else
+                  for (final acc in accounts)
+                    panel(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${acc.username} · S${acc.server}',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                    Text(
+                                      [
+                                        if (acc.character.isNotEmpty) acc.character,
+                                        if (acc.groupName.isNotEmpty) 'Nhóm: ${acc.groupName}',
+                                        '${acc.runsToday}/${acc.runsPerDay} lượt',
+                                        acc.configSource,
+                                      ].join(' · '),
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF94A3B8),
+                                      ),
+                                    ),
+                                    if (acc.assignedRunnerName.isNotEmpty)
+                                      Text(
+                                        'Máy ảo: ${acc.assignedRunnerName}',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF818CF8),
+                                        ),
+                                      ),
+                                    if (acc.lastRunStatus.isNotEmpty)
+                                      Text(
+                                        'Gần nhất: ${acc.lastRunStatus}',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF10B981),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                value: acc.enabled,
+                                onChanged: isHttpCloud
+                                    ? (v) => _toggleCloudAccount(acc, v)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              FilledButton.tonalIcon(
+                                onPressed: isHttpCloud && !busy
+                                    ? () => _runCloudAccount(acc)
+                                    : null,
+                                icon: const Icon(Icons.play_arrow, size: 17),
+                                label: const Text('Chạy ngay'),
+                              ),
+                              if (runners.isNotEmpty && isHttpCloud)
+                                PopupMenuButton<String>(
+                                  onSelected: (rid) =>
+                                      _assignCloudAccountRunner(acc, rid),
+                                  itemBuilder: (_) => [
+                                    const PopupMenuItem(
+                                      value: '',
+                                      child: Text('Tự động chọn máy ảo'),
+                                    ),
+                                    for (final r in runners)
+                                      PopupMenuItem(
+                                        value: r.id,
+                                        child: Text(
+                                          '${r.name} (${r.online ? 'Online' : 'Offline'})',
+                                        ),
+                                      ),
+                                  ],
+                                  child: const Chip(
+                                    avatar: Icon(Icons.devices, size: 16),
+                                    label: Text('Gán máy ảo'),
+                                  ),
+                                ),
+                              if (isHttpCloud)
+                                IconButton(
+                                  tooltip: 'Xóa tài khoản',
+                                  onPressed: () => _deleteCloudAccount(acc),
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    color: Color(0xFFEF4444),
+                                    size: 20,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+              ],
+            );
+          }
+
+          // Tab 0: Tổng quan
           return ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             children: [
+              Row(
+                children: [
+                  _kpiTile(
+                    'Máy ảo Online',
+                    '$onlineCount/$totalRunners',
+                    onlineCount > 0
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFF94A3B8),
+                  ),
+                  const SizedBox(width: 8),
+                  _kpiTile(
+                    'Tài khoản bật',
+                    '$enabledAccs/$totalAccs',
+                    const Color(0xFFDDB66B),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
               panel(
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.desktop_windows),
+                      leading: Icon(
+                        online ? Icons.cloud_done : Icons.desktop_windows,
+                        color: online
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFF94A3B8),
+                      ),
                       title: Text(d?.name ?? 'Chưa liên kết thiết bị'),
                       subtitle: Text(
                         online
-                            ? 'Có kết nối gần đây'
-                            : 'Ngoại tuyến / chưa xác minh',
+                            ? 'Đang kết nối trực tuyến tới Cloud'
+                            : (snapshot.hasError
+                                ? 'Lỗi kết nối: ${snapshot.error}'
+                                : 'Ngoại tuyến / chưa xác minh'),
                       ),
+                      trailing: isHttpCloud
+                          ? IconButton(
+                              tooltip: 'Làm mới',
+                              onPressed:
+                                  _refreshingRemote ? null : _refreshRemoteSnapshot,
+                              icon: const Icon(Icons.refresh),
+                            )
+                          : null,
                     ),
                     Text(
-                      d?.status ?? 'Chưa có dữ liệu từ máy tính',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      d?.status ?? 'Chưa có dữ liệu từ máy chủ Cloud',
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    const SizedBox(height: 16),
-                    if (tab == 0)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FilledButton(
-                              onPressed: online && !busy
-                                  ? () => send(d.deviceId, 'start')
-                                  : null,
-                              child: const Text('Chạy'),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: online && !busy
+                                ? () => send(
+                                    d.runners.length > 1 ? 'all' : d.deviceId,
+                                    'start',
+                                  )
+                                : null,
+                            icon: const Icon(Icons.play_arrow, size: 18),
+                            label: Text(
+                              (d?.runners.length ?? 0) > 1 ? 'Chạy tất cả' : 'Chạy',
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: online && !busy
-                                  ? () => send(d.deviceId, 'pause')
-                                  : null,
-                              child: const Text('Tạm dừng'),
-                            ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: online && !busy
+                                ? () => send(
+                                    d.runners.length > 1 ? 'all' : d.deviceId,
+                                    'pause',
+                                  )
+                                : null,
+                            icon: const Icon(Icons.pause, size: 18),
+                            label: const Text('Tạm dừng'),
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                    if (_cloudConfig.isConfigured) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () =>
+                              _openExternalUrl(_cloudConfig.normalizedBaseUrl),
+                          icon: const Icon(Icons.open_in_browser, size: 18),
+                          label: const Text('Mở Web Dashboard trên trình duyệt'),
+                        ),
                       ),
-                    if (tab == 1)
-                      const Text(
-                        'Ghép nối thiết bị sẽ được mở khi tích hợp dịch vụ xác thực.',
-                      ),
+                    ],
                   ],
                 ),
               ),
-              if (tab != 1)
-                for (final line in d?.progress ?? <String>[]) panel(Text(line)),
+              if ((d?.progress ?? const <String>[]).isNotEmpty) ...[
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'NHẬT KÝ HOẠT ĐỘNG CLOUD',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: Color(0xFFDDB66B),
+                    ),
+                  ),
+                ),
+                for (final line in d!.progress) panel(Text(line)),
+              ],
               if (_effectiveTransport == null)
                 const Padding(
                   padding: EdgeInsets.all(12),
                   child: Text(
-                    'Chưa cấu hình kết nối từ xa. Không có lệnh nào được gửi.',
+                    'Chưa cấu hình kết nối từ xa. Vào Cài đặt → Kết nối TLQLG Cloud để nhập URL và Runner Token.',
                   ),
                 ),
             ],
@@ -1293,6 +2133,21 @@ class _AutoModeShellState extends State<AutoModeShell> {
                       ],
                     ),
                     actions: [
+                      if (_effectiveTransport != null)
+                        IconButton(
+                          tooltip: effectiveMode == 'executor'
+                              ? 'Chuyển sang Chế độ Điều khiển Cloud'
+                              : 'Chuyển sang Chế độ Thực thi',
+                          onPressed: () => choose(
+                            effectiveMode == 'executor' ? 'remote' : 'executor',
+                          ),
+                          icon: Icon(
+                            effectiveMode == 'executor'
+                                ? Icons.cloud_outlined
+                                : Icons.smart_toy_outlined,
+                            color: const Color(0xFFDDB66B),
+                          ),
+                        ),
                       IconButton(
                         tooltip: _availableUpdate != null
                             ? 'Có bản mới v${_availableUpdate!.versionName} — bấm để cập nhật'
