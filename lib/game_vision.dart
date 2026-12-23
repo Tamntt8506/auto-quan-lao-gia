@@ -548,15 +548,26 @@ extension GameVision on GameEngine {
       final bytes = await capture();
       final screen = bytes == null ? null : img.decodeImage(bytes);
       if (screen == null || cancelled) return false;
-      if (await tapImageInScreen(
-        screen,
-        'assets/game_vision/game_back.png',
-        referenceScreenWidth: 720,
-        searchRegion: const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
-        threshold: attempt == 0 ? 0.89 : 0.86,
-        minimumSeparation: 0.015,
-      )) {
-        return true;
+      final backTemplate = await _loadTemplate('assets/game_vision/game_back.png');
+      if (backTemplate != null && !cancelled) {
+        final backMatch = GameImageMatcher.findInImage(
+          screen,
+          backTemplate,
+          referenceScreenWidth: 720,
+          searchRegion: const Rect.fromLTRB(0.76, 0.02, 1, 0.16),
+          threshold: attempt == 0 ? 0.89 : 0.86,
+          minimumSeparation: 0.015,
+        );
+        if (backMatch != null && !cancelled) {
+          // On 19.5:9 FHD+ screens (e.g. 1080x2340), the template center sits slightly
+          // toward the bottom-right rim of the golden dragon button; nudge inward to
+          // dead-center of the clickable dragon icon (~989, 163 on 1080x2340).
+          final tapX = (backMatch.x - screen.width * 0.022)
+              .clamp(screen.width * 0.84, screen.width * 0.96);
+          final tapY = (backMatch.y - screen.height * 0.009)
+              .clamp(screen.height * 0.04, screen.height * 0.12);
+          if (await gameGesture(tapX, tapY)) return true;
+        }
       }
       if (await tapImageInScreen(
         screen,
@@ -570,6 +581,12 @@ extension GameVision on GameEngine {
       }
       if (attempt == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
+      } else if (!cancelled) {
+        // Universal top-right header dragon back button fallback (e.g. dark-red
+        // BXH Server back button whose color differs from the gold game_back.png).
+        final tapX = screen.width * 0.925;
+        final tapY = screen.height * 0.069;
+        if (await gameGesture(tapX, tapY)) return true;
       }
     }
     return false;

@@ -562,8 +562,14 @@ void main() {
           case 'gameGesture':
             if (reachesEnd || scrolls < 10) {
               expect(call.arguments['x'], 248);
-              expect(call.arguments['y'], 760);
-              expect(call.arguments['endY'], 669);
+              if (reachesEnd && scrolls >= 2) {
+                // After hitting the bottom (2 unchanged swipes), v1.0.91 reverses upward once.
+                expect(call.arguments['y'], 669);
+                expect(call.arguments['endY'], 760);
+              } else {
+                expect(call.arguments['y'], 760);
+                expect(call.arguments['endY'], 669);
+              }
               scrolls++;
             } else {
               expect(call.arguments['x'], 153);
@@ -580,7 +586,7 @@ void main() {
       expect(await GameEngine().selectSavedAccount(
         const AccountProfile(username: 'target1', server: 1),
       ), !reachesEnd);
-      expect(scrolls, reachesEnd ? 3 : 10);
+      expect(scrolls, reachesEnd ? 4 : 10);
       expect(selected, !reachesEnd);
     });
   }
