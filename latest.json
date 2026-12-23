@@ -1,10 +1,10 @@
 {
-    "version":  "1.0.94",
-    "buildNumber":  7051,
-    "releasedAt":  "2026-12-23T10:26:56Z",
-    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.94-arm64.apk",
-    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.94-armv7.apk",
+    "version":  "1.0.95",
+    "buildNumber":  7052,
+    "releasedAt":  "2026-12-23T13:01:21Z",
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.95-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.95-armv7.apk",
     "arm64Size":  37197014,
-    "armv7Size":  31030260,
-    "notes":  "Nang cap Che do Dieu khien Cloud day du 4 tab ngay tren dien thoai: Tong quan (KPI + Chay/Dung tat ca + Mo Web Dashboard), Thiet bi (danh sach may ao Runner + nut Chay/Dung/Dong bo + Mo man hinh game ws-scrcpy), Ho so (Them/Bat-Tat/Gan may ao/Chay ngay/Xoa acc tren Cloud) va nut chuyen nhanh che do tren AppBar."
+    "armv7Size":  31046644,
+    "notes":  "Sua dut diem cac muc bo sot tren man hinh 1080p: Binh kho che tao du 3/3 luot mien phi, Thong thuong chay chuan tu moi moc (\u003e1) + nut Thoat 1 cham, Nha lao tich Giao duc Nhanh va danh lien tuc nhieu pham nhan, Nha mon \u0026 Dien vo chay luong Truy bat nhanh khong ton KNB, Tham hoi nhan nut 2 dong Hoi phuc/the luc, Thu vien phai ghe le + dong X do, va BXH bai nhanh khong thoat som."
 }
