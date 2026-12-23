@@ -497,42 +497,54 @@ extension GameVision on GameEngine {
           label.y, label.height);
 
   Future<bool> _ensureChecked(double x, double y, double labelHeight) async {
-    Future<bool?> checked() async {
+    Future<({bool? state, double tapX, double tapY})> inspect() async {
       final bytes = await capture();
       final screen = bytes == null ? null : img.decodeImage(bytes);
-      if (screen == null || cancelled || labelHeight <= 0) return null;
-      final radius = (labelHeight * 0.55).round();
-      final left = x.round() - radius;
-      final top = y.round() - radius;
-      final right = x.round() + radius;
-      final bottom = y.round() + radius;
-      if (left < 0 || top < 0 || right >= screen.width ||
-          bottom >= screen.height) {
-        return null;
+      if (screen == null || cancelled || labelHeight <= 0) {
+        return (state: null, tapX: x, tapY: y);
       }
+      final radius = (labelHeight * 0.55).round().clamp(8, 36);
+      final cx = x.round().clamp(radius + 1, screen.width - radius - 2);
+      final cy = y.round().clamp(radius + 1, screen.height - radius - 2);
+      final left = cx - radius;
+      final top = cy - radius;
+      final right = cx + radius;
+      final bottom = cy + radius;
       var gold = 0;
       var dark = 0;
       for (var row = top; row <= bottom; row++) {
         for (var col = left; col <= right; col++) {
           final pixel = screen.getPixel(col, row);
-          if (pixel.r >= 185 && pixel.g >= 100 &&
-              pixel.r - pixel.g >= 30 && pixel.g - pixel.b >= 45) {
+          // Match gold/yellow/orange or bright green checkmarks inside game checkboxes.
+          final isGoldCheck = pixel.r >= 165 &&
+              pixel.g >= 95 &&
+              pixel.r - pixel.b >= 45 &&
+              (pixel.r - pixel.g >= 20 || pixel.g >= 150);
+          final isGreenCheck =
+              pixel.g >= 145 && pixel.g - pixel.r >= 20 && pixel.g - pixel.b >= 30;
+          if (isGoldCheck || isGreenCheck) {
             gold++;
           }
-          if (pixel.r < 95 && pixel.g < 85 && pixel.b < 80) dark++;
+          if (pixel.r < 110 && pixel.g < 95 && pixel.b < 90) dark++;
         }
       }
       final area = (2 * radius + 1) * (2 * radius + 1);
-      if (gold >= area * 0.12) return true;
-      if (gold <= area * 0.02 && dark >= area * 0.75) return false;
-      return null;
+      if (gold >= area * 0.09) {
+        return (state: true, tapX: cx.toDouble(), tapY: cy.toDouble());
+      }
+      if (gold <= area * 0.04 && dark >= area * 0.35) {
+        return (state: false, tapX: cx.toDouble(), tapY: cy.toDouble());
+      }
+      return (state: null, tapX: cx.toDouble(), tapY: cy.toDouble());
     }
 
-    final selected = await checked();
-    if (selected != false) return selected == true;
-    if (!await gameGesture(x, y)) return false;
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    return await checked() == true;
+    final before = await inspect();
+    if (before.state == true) return true;
+    // Tap when clearly unchecked OR when checkbox pixels are borderline (e.g. thick tan border on FHD+).
+    if (!await gameGesture(before.tapX, before.tapY)) return false;
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    final after = await inspect();
+    return after.state == true || (before.state == null && after.state == null);
   }
 
   Future<bool> closeModalDialog() => tapImage(
