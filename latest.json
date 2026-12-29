@@ -1,10 +1,14 @@
 {
-    "version":  "1.0.95",
-    "buildNumber":  7052,
-    "releasedAt":  "2026-12-23T13:01:21Z",
-    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.95-arm64.apk",
-    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.95-armv7.apk",
-    "arm64Size":  37197014,
-    "armv7Size":  31046644,
-    "notes":  "Sua dut diem cac muc bo sot tren man hinh 1080p: Binh kho che tao du 3/3 luot mien phi, Thong thuong chay chuan tu moi moc (\u003e1) + nut Thoat 1 cham, Nha lao tich Giao duc Nhanh va danh lien tuc nhieu pham nhan, Nha mon \u0026 Dien vo chay luong Truy bat nhanh khong ton KNB, Tham hoi nhan nut 2 dong Hoi phuc/the luc, Thu vien phai ghe le + dong X do, va BXH bai nhanh khong thoat som."
+    "version":  "1.0.106",
+    "versionName":  "1.0.106",
+    "buildNumber":  5063,
+    "versionCode":  5063,
+    "releasedAt":  "2026-12-29T19:04:42Z",
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.106-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.106-armv7.apk",
+    "arm64Size":  37459154,
+    "armv7Size":  31292400,
+    "arm64Sha256":  "367c6275cc7ee549557070a42cf379c29aff0c2d42d449c7feb420c5546d89e9",
+    "armv7Sha256":  "588d571b539a991d08a8b252a84d186c2e401c911ab5cb6d5c405cde333f94ed",
+    "notes":  "TLQLG v1.0.106: sua dut diem loi dang nhap/mui ten/Touch Protection Samsung, sua loi day chuyen _isEstateHome cho Mo tai nguyen/Nhat ky/Phuc loi/NV Ngay, sua Binh kho/BXH/Hoang cung/Tham hoi/Phu trach, bo sung Xu ly noi cac (du 30 tac vu), chong roi lenh Cloud \u0026 ket running."
 }
