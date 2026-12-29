@@ -593,7 +593,7 @@ class AutoScheduler {
     }
     autoScheduleEnabled = data['autoScheduleEnabled'] as bool? ?? false;
     final rawRuns = data['globalRunsPerDay'];
-    if (rawRuns is int && rawRuns >= 1 && rawRuns <= 96) {
+    if (rawRuns is int && rawRuns >= 1 && rawRuns <= 100) {
       globalRunsPerDay = rawRuns;
     }
     lastCycleRunMs
@@ -705,6 +705,7 @@ class AutoScheduler {
   }
 
   Future<void> clearBlock(AccountProfile p) async {
+    blockedUntil.remove(key(p));
     blockedUntil.remove(p.username);
     await save();
   }
@@ -769,9 +770,9 @@ class AutoScheduler {
     await save();
   }
 
-  /// Divides 24 hours (1440 minutes) evenly by [runsPerDay] (1..96).
+  /// Divides 24 hours (1440 minutes) evenly by [runsPerDay] (1..100).
   static int intervalMinutesForRuns(int runsPerDay) =>
-      (1440 / runsPerDay.clamp(1, 96)).round().clamp(15, 1440);
+      (1440 / runsPerDay.clamp(1, 100)).round().clamp(14, 1440);
 
   /// Human-readable Vietnamese interval, e.g. `144 phút (2 giờ 24 phút)`.
   static String formatInterval(int runsPerDay) {
@@ -803,7 +804,7 @@ class AutoScheduler {
     final now = (utcNow ?? DateTime.now()).toUtc();
     _ensureLogicalDayVn(now);
     final count = dailyCycleRuns[key(p)] ?? 0;
-    if (count >= runsPerDay.clamp(1, 96)) {
+    if (count >= runsPerDay.clamp(1, 100)) {
       // Wait until next 00:06 VN reset.
       final vnNow = now.add(const Duration(hours: 7));
       var nextResetVn = DateTime.utc(vnNow.year, vnNow.month, vnNow.day, 0, 6);
@@ -829,7 +830,7 @@ class AutoScheduler {
     _ensureLogicalDayVn(now);
     if (remaining(p) > Duration.zero) return false;
     final count = dailyCycleRuns[key(p)] ?? 0;
-    if (count >= runsPerDay.clamp(1, 96)) return false;
+    if (count >= runsPerDay.clamp(1, 100)) return false;
     final lastMs = lastCycleRunMs[key(p)];
     if (lastMs == null) return true;
     final intervalMs = intervalMinutesForRuns(runsPerDay) * 60 * 1000;
@@ -929,7 +930,7 @@ class AutoScheduler {
   }
 
   Duration remaining(AccountProfile p) {
-    final ms = (blockedUntil[p.username] ?? 0) -
+    final ms = (blockedUntil[key(p)] ?? 0) -
         DateTime.now().millisecondsSinceEpoch;
     return Duration(milliseconds: ms > 0 ? ms : 0);
   }
@@ -945,6 +946,7 @@ class AutoScheduler {
     required void Function() onUpdate,
     String? Function(AccountProfile)? verifiedGameDay,
     Future<bool> Function()? recoverAfterFailure,
+    String? Function()? getLoginIssue,
   }) async {
     if (_busy) return;
     for (final task in tasks.where(configurableLimits.contains)) {
@@ -960,6 +962,7 @@ class AutoScheduler {
     final queue = profiles.where((p) => p.selected).toList();
     final selectedTasks = List<String>.of(tasks);
     final checkedThisRun = <String, Set<String>>{};
+    final retriedLogin = <String>{};
     var skippedAnyTask = false;
     bool hasPendingTask(AccountProfile profile, String task) {
       final id = key(profile);
@@ -981,9 +984,20 @@ class AutoScheduler {
         }
         final ready = pending.where((p) => remaining(p) == Duration.zero).toList();
         if (ready.isEmpty) {
-          status = 'Waiting for retry'; onUpdate();
-          await Future<void>.delayed(const Duration(seconds: 1));
-          continue;
+          // Do not spin-wait for 60 minutes holding _busy=true while profiles are
+          // blocked on duplicate-login cooldown; defer them for the next scheduled cycle.
+          for (final p in pending) {
+            final pid = key(p);
+            checkedThisRun.putIfAbsent(pid, () => <String>{}).addAll(selectedTasks);
+            skippedAnyTask = true;
+            final reason = '${p.username} (Đang chờ đăng nhập trùng)';
+            if (!skippedReasons.contains(reason)) {
+              skippedReasons.add(reason);
+            }
+          }
+          status = 'Finished with skips';
+          onUpdate();
+          break;
         }
         for (final p in ready) {
           if (!running) break;
@@ -992,8 +1006,28 @@ class AutoScheduler {
           final steps = <TaskStepLog>[];
           final startedAt = DateTime.now().millisecondsSinceEpoch;
           activeProfile = id; activeTask = null; status = 'Login'; onUpdate();
-          final result = await login(p);
+          var result = await login(p);
+          var loginRecoveryAttemptedAndFailed = false;
+          if (result == TaskOutcome.uncertain &&
+              running &&
+              recoverAfterFailure != null &&
+              !retriedLogin.contains(id)) {
+            retriedLogin.add(id);
+            status = 'Recovering login';
+            onUpdate();
+            final recovered = await recoverAfterFailure();
+            if (recovered && running) {
+              status = 'Login retry';
+              onUpdate();
+              result = await login(p);
+            } else {
+              loginRecoveryAttemptedAndFailed = true;
+            }
+          }
           if (result == TaskOutcome.duplicateLogin) {
+            checkedThisRun.putIfAbsent(id, () => <String>{}).addAll(selectedTasks);
+            skippedAnyTask = true;
+            skippedReasons.add('${p.username} (Đăng nhập trùng)');
             steps.add(const TaskStepLog(
               task: 'Đăng nhập',
               outcome: 'duplicateLogin',
@@ -1013,10 +1047,14 @@ class AutoScheduler {
             checkedThisRun.putIfAbsent(id, () => <String>{}).addAll(selectedTasks);
             skippedAnyTask = true;
             skippedReasons.add('${p.username} (Đăng nhập)');
-            steps.add(const TaskStepLog(
+            final rawIssue = getLoginIssue?.call()?.trim();
+            final loginNote = (rawIssue != null && rawIssue.isNotEmpty)
+                ? rawIssue
+                : 'Không hoàn tất đăng nhập';
+            steps.add(TaskStepLog(
               task: 'Đăng nhập',
               outcome: 'uncertain',
-              note: 'Không hoàn tất đăng nhập',
+              note: loginNote,
             ));
             _appendRunLog(RunLogEntry(
               timestampMs: startedAt,
@@ -1026,7 +1064,9 @@ class AutoScheduler {
               steps: steps,
             ));
             await save();
-            await recoverAfterFailure?.call();
+            if (!loginRecoveryAttemptedAndFailed) {
+              await recoverAfterFailure?.call();
+            }
             onUpdate();
             continue;
           }
@@ -1082,6 +1122,9 @@ class AutoScheduler {
             }
             if (outcome == TaskOutcome.duplicateLogin) {
               profileDuplicateLogin = true;
+              checkedThisRun.putIfAbsent(id, () => <String>{}).addAll(selectedTasks);
+              skippedAnyTask = true;
+              skippedReasons.add('${p.username} (Đăng nhập trùng)');
               await _block(p); onUpdate(); break;
             }
             if (!running) break;
@@ -1112,10 +1155,15 @@ class AutoScheduler {
                 );
                 break;
               }
-              final recovered = recoverAfterFailure == null
+              var recovered = recoverAfterFailure == null
                   ? true
                   : await recoverAfterFailure();
               if (!running) break;
+              if (!recovered) {
+                // Retry recovery once before aborting the entire account.
+                recovered = await recoverAfterFailure();
+                if (!running) break;
+              }
               if (!recovered) {
                 checkedThisRun[id]!.addAll(selectedTasks);
                 break;
@@ -1123,14 +1171,24 @@ class AutoScheduler {
             }
           }
           if (steps.isNotEmpty) {
-            final okCount = steps.where((s) => s.outcome == 'completed').length;
+            final completedCount =
+                steps.where((s) => s.outcome == 'completed').length;
+            final noFreeCount =
+                steps.where((s) => s.outcome == 'noFreeAttempts').length;
+            final healthyCount = completedCount + noFreeCount;
+            final errorCount = steps
+                .where((s) => s.outcome == 'uncertain' || s.outcome == 'error')
+                .length;
+            final detailLabel = noFreeCount > 0
+                ? '$completedCount xong, $noFreeCount hết lượt/${steps.length}'
+                : '$completedCount/${steps.length}';
             final summary = profileDuplicateLogin
                 ? 'Đăng nhập trùng'
                 : !running
-                    ? 'Đã dừng ($okCount/${steps.length})'
-                    : profileHadError
-                        ? 'Hoàn tất có bỏ qua ($okCount/${steps.length})'
-                        : 'Hoàn tất ($okCount/${steps.length})';
+                    ? 'Đã dừng ($healthyCount/${steps.length})'
+                    : (profileHadError || errorCount > 0)
+                        ? 'Hoàn tất có bỏ qua ($detailLabel)'
+                        : 'Hoàn tất ($detailLabel)';
             _appendRunLog(RunLogEntry(
               timestampMs: startedAt,
               username: p.username,
@@ -1155,7 +1213,7 @@ class AutoScheduler {
     final waitDuration = loginConflictMode == LoginConflictMode.compete
         ? const Duration(seconds: 15)
         : Duration(minutes: conflictWaitMinutes);
-    blockedUntil[p.username] =
+    blockedUntil[key(p)] =
         DateTime.now().add(waitDuration).millisecondsSinceEpoch;
     status = loginConflictMode == LoginConflictMode.compete
         ? 'Duplicate login - retrying in 15 seconds'

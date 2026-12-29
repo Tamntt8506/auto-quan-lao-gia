@@ -142,6 +142,7 @@ class CloudSyncBundle {
   final List<CloudSyncedAccount> accounts;
   final List<String> groups;
   final Map<String, dynamic> defaultConfig;
+  final List<String> defaultFlutterTasks;
   final Map<String, ProfileTaskPreset> groupPresets;
   final Map<String, ProfileTaskPreset> accountPresets;
 
@@ -149,6 +150,7 @@ class CloudSyncBundle {
     required this.accounts,
     required this.groups,
     required this.defaultConfig,
+    this.defaultFlutterTasks = const [],
     this.groupPresets = const {},
     this.accountPresets = const {},
   });
@@ -197,7 +199,7 @@ class HttpCloudTransport implements RemoteTransport {
       status: data['status'] as String? ?? 'Đang kết nối',
       lastSeen: lastSeenMs > 0
           ? DateTime.fromMillisecondsSinceEpoch(lastSeenMs)
-          : DateTime.now(),
+          : DateTime.fromMillisecondsSinceEpoch(0),
       progress: progress,
       runners: runners,
       accounts: accounts,
@@ -350,13 +352,14 @@ class CloudRunnerBridge {
     return res['ok'] == true;
   }
 
-  Future<List<CloudRunnerCommand>> pollCommands() async {
+  Future<List<CloudRunnerCommand>> pollCommands({bool onlyStop = false}) async {
     if (!isReady) return const [];
+    final path = onlyStop ? '/api/runner/poll?onlyStop=1' : '/api/runner/poll';
     final res = await _cloudHttpJson(
       baseUrl: config.normalizedBaseUrl,
       runnerToken: config.runnerToken.trim(),
       method: 'POST',
-      path: '/api/runner/poll',
+      path: path,
       timeout: requestTimeout,
     );
     return ((res['commands'] as List?) ?? const [])
@@ -365,12 +368,37 @@ class CloudRunnerBridge {
         .toList();
   }
 
-  Future<CloudSyncBundle> syncFromCloud() async {
+  /// Best-effort completion ack for non-run commands (e.g. `sync`) or empty batches.
+  Future<void> completeCommand(
+    String commandId, {
+    String status = 'completed',
+  }) async {
+    final cleanId = commandId.trim();
+    if (!isReady || cleanId.isEmpty) return;
+    try {
+      await _cloudHttpJson(
+        baseUrl: config.normalizedBaseUrl,
+        runnerToken: config.runnerToken.trim(),
+        method: 'POST',
+        path: '/api/runner/commands/${Uri.encodeComponent(cleanId)}/complete',
+        body: {'status': status},
+        timeout: requestTimeout,
+      );
+    } catch (_) {
+      // Older servers without an explicit completion endpoint still accept query-param / log acks.
+    }
+  }
+
+  Future<CloudSyncBundle> syncFromCloud({String? commandId}) async {
+    final cleanCmd = commandId?.trim() ?? '';
+    final path = cleanCmd.isNotEmpty
+        ? '/api/runner/sync?commandId=${Uri.encodeQueryComponent(cleanCmd)}'
+        : '/api/runner/sync';
     final res = await _cloudHttpJson(
       baseUrl: config.normalizedBaseUrl,
       runnerToken: config.runnerToken.trim(),
       method: 'GET',
-      path: '/api/runner/sync',
+      path: path,
       timeout: requestTimeout,
     );
     final groups = ((res['groups'] as List?) ?? const [])
@@ -426,12 +454,17 @@ class CloudRunnerBridge {
       }
     }
 
+    final defaultFlutterTasks = ((res['defaultFlutterTasks'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+
     return CloudSyncBundle(
       accounts: accounts,
       groups: groups,
       defaultConfig: res['defaultConfig'] is Map
           ? Map<String, dynamic>.from(res['defaultConfig'] as Map)
           : const {},
+      defaultFlutterTasks: defaultFlutterTasks,
       groupPresets: groupPresets,
       accountPresets: accountPresets,
     );
@@ -492,6 +525,153 @@ class CloudRunnerBridge {
     );
   }
 
+  /// Converts a Cloud TaskConfig JSON map into enabled Flutter task names.
+  static List<String> cloudConfigToTaskList(Map<String, dynamic> cfg) {
+    if (cfg.isEmpty) return const [];
+    final out = <String>[];
+    bool b(String k) => cfg[k] == true;
+    if (b('phuTrach') || b('hoaAn') || b('hongNhan') || b('nuoiCon')) {
+      out.add('Phủ trạch');
+    }
+    if (b('tangCapMonKhach')) out.add('Tăng cấp môn khách');
+    if (b('thuVien')) out.add('Thư viện');
+    if (b('binhKho')) out.add('Binh khố');
+    if (b('hoangCung')) out.add('Hoàng cung');
+    if (b('xuLyNoiCac') || b('noiCac')) out.add('Xử lý nội các');
+    if (b('thaoPhat')) out.add('Thảo phạt');
+    if (b('luuDay')) out.add('Lưu đày');
+    if (b('thongThuong')) out.add('Thông thương');
+    if (b('vuotAi')) out.add('Vượt ải');
+    if (b('tangKinhCac')) out.add('Tàng Kinh Các');
+    if (b('thamHoi')) out.add('Thăm hỏi');
+    if (b('bangXepHang')) out.add('Bảng xếp hạng');
+    if (b('nhaLao')) out.add('Nhà lao');
+    if (b('nganHieu')) out.add('Ngân hiệu');
+    if (b('ghepThuKhieuChienFree') || b('ghepThuMoiChienFree')) {
+      out.add('Ghép thư miễn phí');
+    }
+    if (b('homThu')) out.add('Hòm thư');
+    if (b('phucLoi') || b('chienLenh')) out.add('Phúc lợi');
+    if (b('nvNgay') || b('thanhTuu')) out.add('NV Ngày & Thành tựu');
+    if (b('thuongHanGio') || b('thuongHdServer') || b('hdLienServer')) {
+      out.add('Thưởng sự kiện');
+    }
+    if (b('trungThuQuanPhu')) out.add('Trưng thu quan phủ');
+    if (b('tuNgoiPhu')) out.add('Tự ngồi phủ');
+    if (b('tuNgoiVien')) out.add('Tự ngồi quan/thư/thương');
+    final lmBuildMode = (cfg['lmBuildMode'] as String? ?? 'off').trim();
+    if (lmBuildMode != 'off' ||
+        b('lmBossMain') ||
+        b('lmBossElite') ||
+        b('lmQuickTutor') ||
+        b('lmClaimRecharge') ||
+        b('lmClaimTranhBa')) {
+      out.add('Liên minh');
+    }
+    if (b('nhaMon')) out.add('Nha môn');
+    if (b('dienVoDuong')) out.add('Diễn võ');
+    final zones = cfg['tranhDoatZones'];
+    if (zones is List && zones.isNotEmpty) out.add('Mỏ tài nguyên');
+    final mcMode = (cfg['bossMongCoMode'] as String? ?? 'off').trim();
+    if (mcMode != 'off') out.add('Boss Mông Cổ (12h-14h)');
+    final cndMode = (cfg['bossCatNhiDanMode'] as String? ?? 'off').trim();
+    final tpMode = (cfg['bossTamPhienMode'] as String? ?? 'off').trim();
+    if (cndMode != 'off' || tpMode != 'off') {
+      out.add('Boss Cát Nhĩ Đan (20h-21h)');
+    }
+    if (b('nhatKyDuongThien')) out.add('Nhất kỵ đương thiên');
+    return out;
+  }
+
+  /// Builds a full `{taskName: bool}` map for `selected_tasks_v1` from Cloud defaultConfig.
+  static Map<String, bool> cloudConfigToTaskMap(
+    Map<String, dynamic> cfg, {
+    List<String> overrideTaskList = const [],
+  }) {
+    final enabledSet = (overrideTaskList.isNotEmpty
+            ? overrideTaskList
+            : cloudConfigToTaskList(cfg))
+        .toSet();
+    final allTasks = {
+      ...ProfileTaskPreset.allSupportedTasks,
+      'Xử lý nội các',
+    };
+    return {for (final t in allTasks) t: enabledSet.contains(t)};
+  }
+
+  /// Reconciles local storage (profiles, groups, 3-tier presets, global `selected_tasks_v1`,
+  /// attempt limits, and [AutoScheduler]) cleanly with a [CloudSyncBundle].
+  /// Removes accounts deleted on Cloud and clears local overrides removed on Cloud.
+  static Future<({List<AccountProfile> profiles, int added, int removed})>
+      applySyncBundleToLocal(
+    CloudSyncBundle bundle, {
+    AutoScheduler? scheduler,
+  }) async {
+    final existing = await ProfileStorage.load();
+    String accKey(AccountProfile p) =>
+        '${p.username.trim().toLowerCase()}@${p.server}';
+    final existingByKey = {for (final p in existing) accKey(p): p};
+
+    final reconciled = <AccountProfile>[];
+    final seenKeys = <String>{};
+    var added = 0;
+    for (final item in bundle.accounts) {
+      final k = accKey(item.profile);
+      if (!seenKeys.add(k)) continue;
+      final prev = existingByKey[k];
+      if (prev == null) {
+        added++;
+        reconciled.add(item.profile);
+      } else {
+        reconciled.add(
+          item.profile.copyWith(
+            note: prev.note,
+          ),
+        );
+      }
+    }
+    final removed =
+        existingByKey.keys.where((k) => !seenKeys.contains(k)).length;
+    await ProfileStorage.save(reconciled);
+
+    final reconciledGroups = {
+      ...bundle.groups,
+      ...reconciled.map((p) => p.group).where((g) => g.isNotEmpty),
+    }.toList();
+    await ProfileStorage.saveGroups(reconciledGroups);
+
+    // Replace presets directly so cleared overrides on Cloud are removed locally.
+    await TaskPresetStorage.saveGroupPresets(bundle.groupPresets);
+    await TaskPresetStorage.saveAccountPresets(bundle.accountPresets);
+
+    final prefs = await SharedPreferences.getInstance();
+    if (bundle.defaultConfig.isNotEmpty ||
+        bundle.defaultFlutterTasks.isNotEmpty) {
+      final defaultTaskMap = cloudConfigToTaskMap(
+        bundle.defaultConfig,
+        overrideTaskList: bundle.defaultFlutterTasks,
+      );
+      await prefs.setString('selected_tasks_v1', jsonEncode(defaultTaskMap));
+      final tpStages = (bundle.defaultConfig['thaoPhatStages'] as num?)?.toInt();
+      if (tpStages != null && tpStages >= 1) {
+        await prefs.setInt('attempt_limit:Thảo phạt', tpStages.clamp(1, 999));
+      }
+      final ttStages =
+          (bundle.defaultConfig['thongThuongStages'] as num?)?.toInt();
+      if (ttStages != null && ttStages >= 1) {
+        await prefs.setInt('attempt_limit:Thông thương', ttStages.clamp(1, 999));
+      }
+    }
+
+    final sched = scheduler ?? AutoScheduler();
+    await sched.load();
+    applyConfigToScheduler(bundle.defaultConfig, sched);
+    await sched.save();
+    cloudConfigRevision.value++;
+
+    return (profiles: reconciled, added: added, removed: removed);
+  }
+
   /// Applies a resolved 3-tier Cloud TaskConfig JSON onto the local [AutoScheduler].
   static void applyConfigToScheduler(
     Map<String, dynamic> cfg,
@@ -515,35 +695,133 @@ class CloudRunnerBridge {
 
     if (cfg['runsPerDay'] is num) {
       scheduler.globalRunsPerDay =
-          (cfg['runsPerDay'] as num).toInt().clamp(1, 96);
+          (cfg['runsPerDay'] as num).toInt().clamp(1, 100);
     }
 
-    final phuLevelIdx = ((cfg['phuLevel'] as num?)?.toInt() ?? 4).clamp(1, 4);
-    scheduler.sitPhuConfig = scheduler.sitPhuConfig.copyWith(
-      level: PhuEstateLevel.fromLevel(phuLevelIdx),
-    );
+    if (cfg['phuLevel'] is num) {
+      final phuLevelIdx = (cfg['phuLevel'] as num).toInt().clamp(1, 4);
+      scheduler.sitPhuConfig = scheduler.sitPhuConfig.copyWith(
+        level: PhuEstateLevel.fromLevel(phuLevelIdx),
+      );
+    }
 
-    final retainersPerSeat =
-        ((cfg['retainersPerSeat'] as num?)?.toInt() ?? 1).clamp(1, 5);
-    InstituteLevel levelFromInt(Object? raw) =>
-        InstituteLevel.fromLevel(((raw as num?)?.toInt() ?? 6).clamp(1, 6));
+    final retainersPerSeat = cfg['retainersPerSeat'] is num
+        ? (cfg['retainersPerSeat'] as num).toInt().clamp(1, 5)
+        : null;
+    InstituteLevel levelFromInt(Object? raw, InstituteLevel fallback) =>
+        raw is num
+            ? InstituteLevel.fromLevel(raw.toInt().clamp(1, 6))
+            : fallback;
 
     scheduler.sitInstitutesConfig = AutoSitInstitutesConfig(
       quan: scheduler.sitInstitutesConfig.quan.copyWith(
         enabled: cfg['vienQuan'] as bool? ?? scheduler.sitInstitutesConfig.quan.enabled,
-        level: levelFromInt(cfg['vienQuanLevel']),
-        retainersPerSeat: retainersPerSeat,
+        level: levelFromInt(
+          cfg['vienQuanLevel'],
+          scheduler.sitInstitutesConfig.quan.level,
+        ),
+        retainersPerSeat:
+            retainersPerSeat ?? scheduler.sitInstitutesConfig.quan.retainersPerSeat,
       ),
       thu: scheduler.sitInstitutesConfig.thu.copyWith(
         enabled: cfg['vienThu'] as bool? ?? scheduler.sitInstitutesConfig.thu.enabled,
-        level: levelFromInt(cfg['vienThuLevel']),
-        retainersPerSeat: retainersPerSeat,
+        level: levelFromInt(
+          cfg['vienThuLevel'],
+          scheduler.sitInstitutesConfig.thu.level,
+        ),
+        retainersPerSeat:
+            retainersPerSeat ?? scheduler.sitInstitutesConfig.thu.retainersPerSeat,
       ),
       thuong: scheduler.sitInstitutesConfig.thuong.copyWith(
         enabled: cfg['vienThuong'] as bool? ?? scheduler.sitInstitutesConfig.thuong.enabled,
-        level: levelFromInt(cfg['vienThuongLevel']),
-        retainersPerSeat: retainersPerSeat,
+        level: levelFromInt(
+          cfg['vienThuongLevel'],
+          scheduler.sitInstitutesConfig.thuong.level,
+        ),
+        retainersPerSeat:
+            retainersPerSeat ?? scheduler.sitInstitutesConfig.thuong.retainersPerSeat,
       ),
+    );
+
+    // Nhất kỵ đương thiên config (supports flat Cloud keys & nested nhatKyConfig).
+    final nestedNhatKy = cfg['nhatKyConfig'] is Map
+        ? Map<String, dynamic>.from(cfg['nhatKyConfig'] as Map)
+        : null;
+    var nextNhatKy = scheduler.nhatKyConfig;
+    if (nestedNhatKy != null) {
+      nextNhatKy = NhatKyConfig.fromJson(nestedNhatKy);
+    }
+    if (cfg.containsKey('nhatKyHallLevel')) {
+      final rawHall = cfg['nhatKyHallLevel'];
+      if (rawHall == null) {
+        nextNhatKy = nextNhatKy.copyWith(clearDesignatedHallLevel: true);
+      } else if (rawHall is num) {
+        final lv = rawHall.toInt();
+        nextNhatKy = (lv >= 1 && lv <= 9)
+            ? nextNhatKy.copyWith(designatedHallLevel: lv)
+            : nextNhatKy.copyWith(clearDesignatedHallLevel: true);
+      }
+    }
+    if (cfg['nhatKyHallOrder'] is String) {
+      nextNhatKy = nextNhatKy.copyWith(
+        hallOrder: NhatKyOrder.fromId(cfg['nhatKyHallOrder'] as String),
+      );
+    }
+    if (cfg['nhatKyRetainerOrder'] is String) {
+      nextNhatKy = nextNhatKy.copyWith(
+        retainerOrder: NhatKyOrder.fromId(cfg['nhatKyRetainerOrder'] as String),
+      );
+    }
+    if (cfg['nhatKyDesignatedRetainer'] is String) {
+      nextNhatKy = nextNhatKy.copyWith(
+        designatedRetainer: (cfg['nhatKyDesignatedRetainer'] as String).trim(),
+      );
+    }
+    scheduler.nhatKyConfig = nextNhatKy;
+
+    // Extended tasks config (Liên minh, Mỏ tài nguyên, Boss retainer limit).
+    final nestedExt = cfg['extendedConfig'] is Map
+        ? Map<String, dynamic>.from(cfg['extendedConfig'] as Map)
+        : null;
+    var nextExt = nestedExt != null
+        ? ExtendedTasksConfig.fromJson(nestedExt)
+        : scheduler.extendedConfig;
+    final curAlliance = nextExt.alliance;
+    final hasClaimFlags = cfg.containsKey('lmClaimRecharge') ||
+        cfg.containsKey('lmClaimTranhBa');
+    final nextClaimRewards = hasClaimFlags
+        ? ((cfg['lmClaimRecharge'] as bool? ?? false) ||
+            (cfg['lmClaimTranhBa'] as bool? ?? false))
+        : (cfg['lmClaimRewards'] as bool? ?? curAlliance.claimRewards);
+    final nextAlliance = curAlliance.copyWith(
+      buildMode: cfg['lmBuildMode'] is String
+          ? (cfg['lmBuildMode'] as String).trim()
+          : curAlliance.buildMode,
+      bossMain: cfg['lmBossMain'] as bool? ?? curAlliance.bossMain,
+      bossElite: cfg['lmBossElite'] as bool? ?? curAlliance.bossElite,
+      quickTutor: cfg['lmQuickTutor'] as bool? ?? curAlliance.quickTutor,
+      claimRewards: nextClaimRewards,
+    );
+    List<int> nextMineZones = nextExt.mineZones;
+    if (cfg['tranhDoatZones'] is List) {
+      final parsedZones = (cfg['tranhDoatZones'] as List)
+          .whereType<num>()
+          .map((e) => e.toInt())
+          .where((z) => z >= 1 && z <= 4)
+          .toSet()
+          .toList()
+        ..sort();
+      if (parsedZones.isNotEmpty) {
+        nextMineZones = parsedZones;
+      }
+    }
+    final nextBossLimit = cfg['bossRetainerLimit'] is num
+        ? (cfg['bossRetainerLimit'] as num).toInt().clamp(0, 200)
+        : nextExt.bossRetainerLimit;
+    scheduler.extendedConfig = nextExt.copyWith(
+      alliance: nextAlliance,
+      mineZones: nextMineZones,
+      bossRetainerLimit: nextBossLimit,
     );
   }
 }

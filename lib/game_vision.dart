@@ -33,6 +33,74 @@ extension GameVision on GameEngine {
     final google = labels.where(
       (label) => isLoginProvider(label, 'google'),
     );
+    // Allow tapping cyan-verified directGameBtn when Facebook + "đăng nhập tài khoản"
+    // are present even if OCR missed the Google row below.
+    if (facebook.length == 1 && google.isEmpty) {
+      final fbBtn = facebook.single;
+      final directGameBtn = labels.where((label) {
+        final f = foldVietnamese(label.text);
+        return f.contains('dang nhap tai khoan') && label.y < fbBtn.y;
+      }).toList();
+      if (directGameBtn.length == 1) {
+        final gameBtn = directGameBtn.single;
+        final spacing = fbBtn.y - gameBtn.y;
+        if (spacing > 0) {
+          loginIssue = 'Không chụp được hộp chọn để kiểm tra nút xanh.';
+          final bytes = await capture();
+          final screen = bytes == null ? null : img.decodeImage(bytes);
+          if (screen == null || cancelled) {
+            if (!cancelled) {
+              return gameGesture(gameBtn.x, gameBtn.y);
+            }
+            return false;
+          }
+          final centerX = fbBtn.x;
+          final centerY = gameBtn.y;
+          var cyan = 0;
+          var outOfBounds = false;
+          for (final dy in [-0.23, 0.23]) {
+            for (final dx in [-1.8, -1.5, -1.2, -0.9, -0.6]) {
+              final x = (centerX + dx * spacing).round();
+              final y = (centerY + dy * spacing).round();
+              if (x < 0 || y < 0 || x >= screen.width || y >= screen.height) {
+                outOfBounds = true;
+                break;
+              }
+              if (_isCyanLoginButton(screen.getPixel(x, y))) {
+                cyan++;
+              }
+            }
+            if (outOfBounds) break;
+          }
+          if (!outOfBounds && cyan >= 7) {
+            loginIssue = 'Đã nhận diện nút xanh. Android chưa xác nhận thao tác chạm.';
+            return gameGesture(centerX - 0.9 * spacing, centerY);
+          }
+          // Secondary cyan verification directly around the OCR label box.
+          var localCyan = 0;
+          final sampleSpan = (gameBtn.width > 0 ? gameBtn.width * 0.4 : spacing * 0.6);
+          for (final dy in [-0.20, 0.20]) {
+            for (final dx in [-0.8, -0.4, 0.0, 0.4, 0.8]) {
+              final x = (gameBtn.x + dx * sampleSpan)
+                  .round()
+                  .clamp(0, screen.width - 1);
+              final y = (gameBtn.y + dy * spacing)
+                  .round()
+                  .clamp(0, screen.height - 1);
+              if (_isCyanLoginButton(screen.getPixel(x, y))) {
+                localCyan++;
+              }
+            }
+          }
+          if (localCyan >= 6) {
+            loginIssue = 'Đã nhận diện nút xanh. Android chưa xác nhận thao tác chạm.';
+            return gameGesture(gameBtn.x, gameBtn.y);
+          }
+          loginIssue = 'Nút đăng nhập game chỉ khớp màu xanh ở $cyan/10 điểm.';
+          return false;
+        }
+      }
+    }
     if (facebook.length > 1 || google.length != 1) {
       loginIssue = 'Hộp chọn đăng nhập có ${facebook.length} nhãn Facebook '
           'và ${google.length} nhãn Google.';
@@ -146,6 +214,11 @@ extension GameVision on GameEngine {
       recoverEstateVisually: recoverEstateVisually,
       tapEntryAccountSwitchVisually: tapEntryAccountSwitchVisually,
       tapVerifiedVisualSubmit: tapVerifiedVisualSubmit,
+      recoverToEstate: () => recoverToEstate(
+        tapGameBack: tapGameBack,
+        closeDialog: closeModalDialog,
+        muteNotice: muteEstateNotice,
+      ),
       preferQuickBackExit: true,
     );
   }
@@ -200,7 +273,7 @@ extension GameVision on GameEngine {
     const offsets = <({double xFrac, double yOffsetFrac})>[
       (xFrac: 0.095, yOffsetFrac: 0.12),
       (xFrac: 0.105, yOffsetFrac: 0.085),
-      (xFrac: 0.135, yOffsetFrac: 0.085),
+      (xFrac: 0.085, yOffsetFrac: 0.095),
     ];
     final choice = offsets[attempt % offsets.length];
     final exitMatch = screen == null ? null : await _estateExit(screen);
@@ -213,20 +286,56 @@ extension GameVision on GameEngine {
     }
 
     final labels = await scan();
+    if (labels.any((item) => matchesText(item.text, 'thông báo')) ||
+        labels.any((item) => matchesText(item.text, 'về phủ'))) {
+      return false;
+    }
     final exit = labels.where(
       (item) => matchesText(item.text, 'xuất phủ'),
     ).singleOrNull;
-    if (exit == null ||
-        labels.any((item) => matchesText(item.text, 'thông báo')) ||
-        !labels.any((item) =>
+    if (exit != null &&
+        labels.any((item) =>
             containsText(item.text, 'phủ trạch') && item.y > 2 * exit.y)) {
-      return false;
+      // The avatar sits on the left beneath the same header as Xuất Phủ.
+      return gameGesture(
+        choice.xFrac * exit.right,
+        exit.y + choice.yOffsetFrac * exit.right,
+      );
     }
-    // The avatar sits on the left beneath the same header as Xuất Phủ.
-    return gameGesture(
-      choice.xFrac * exit.right,
-      exit.y + choice.yOffsetFrac * exit.right,
-    );
+
+    // OCR fallback when Xuất Phủ is missed: derive screen geometry from
+    // Thể Lực / Phẩm header cues or the bottom footer (Môn Khách + Phủ Trạch).
+    final hasPhuTrach = labels.any((i) => containsText(i.text, 'phủ trạch'));
+    final hasMonKhach = labels.any((i) => containsText(i.text, 'môn khách'));
+    if (labels.isEmpty || !hasPhuTrach) return false;
+
+    final maxR = labels.map((e) => e.right).reduce((a, b) => a > b ? a : b);
+    final maxY = labels.map((e) => e.y).reduce((a, b) => a > b ? a : b);
+    final width = screen != null
+        ? screen.width.toDouble()
+        : (maxR > 480 ? maxR : 720.0);
+    final height = screen != null
+        ? screen.height.toDouble()
+        : (maxY > 900 ? maxY * 1.04 : width * 2.16);
+
+    final headerAnchor = labels.where((i) {
+      if (i.y > height * 0.25) return false;
+      final f = foldVietnamese(i.text);
+      return f.contains('the luc') ||
+          f.contains('pham') ||
+          f.contains('vuong');
+    }).firstOrNull;
+    if (headerAnchor != null) {
+      final tapX = (choice.xFrac * width).clamp(width * 0.08, width * 0.115);
+      final tapY = headerAnchor.y.clamp(height * 0.06, height * 0.20);
+      return gameGesture(tapX, tapY);
+    }
+    if (hasMonKhach) {
+      final tapX = (choice.xFrac * width).clamp(width * 0.08, width * 0.115);
+      final tapY = height * 0.085 + choice.yOffsetFrac * width;
+      return gameGesture(tapX, tapY);
+    }
+    return false;
   }
 
   static final Map<String, img.Image> _templateCache = {};
@@ -281,14 +390,39 @@ extension GameVision on GameEngine {
       return p.r > 145 && p.r - p.g > 15 && p.g - p.b > 35;
     }).length;
     final sky = [0.23, 0.35, 0.45, 0.55, 0.65, 0.75].where((x) {
-      final p = _at(screen, x, 0.34);
-      return p.b > 185 && p.b - p.r >= 15 && p.g > 145;
+      return const [0.36, 0.38, 0.40, 0.41].any((y) {
+        final p = _at(screen, x, y);
+        return p.b > 150 && p.b - p.r >= 12 && p.g > 120;
+      });
     }).length;
     final estateTab = [0.165, 0.18, 0.235, 0.285].where((x) {
       final p = _at(screen, x, 0.95);
       return p.r > 65 && p.r - p.g >= 20 && p.r - p.b >= 24;
     }).length;
     return gold >= 3 && sky >= 4 && estateTab >= 3;
+  }
+
+  bool _isDimmedOrEstateLike(img.Image screen) {
+    var totalLum = 0.0;
+    var count = 0;
+    for (final y in const [0.20, 0.36, 0.50, 0.65, 0.80]) {
+      for (final x in const [0.20, 0.35, 0.50, 0.65, 0.80]) {
+        final p = _at(screen, x, y);
+        totalLum += (p.r + p.g + p.b) / 3.0;
+        count++;
+      }
+    }
+    final avgLum = count > 0 ? totalLum / count : 255.0;
+    if (avgLum <= 85.0) return true;
+    final gold = [0.88, 0.90, 0.94, 0.97].where((x) {
+      final p = _at(screen, x, 0.078);
+      return p.r > 120 && p.r - p.g > 12 && p.g - p.b > 25;
+    }).length;
+    final estateTab = [0.165, 0.18, 0.235, 0.285].where((x) {
+      final p = _at(screen, x, 0.95);
+      return p.r > 55 && p.r - p.g >= 15 && p.r - p.b >= 18;
+    }).length;
+    return gold >= 2 && estateTab >= 2;
   }
 
   bool _hasNoticeColors(img.Image screen) {
@@ -310,6 +444,7 @@ extension GameVision on GameEngine {
   }
 
   Future<bool> recoverEstateVisually() async {
+    var closedNotice = false;
     for (var attempt = 0; attempt < 4 && !cancelled; attempt++) {
       final bytes = await capture();
       if (bytes == null) return false;
@@ -324,7 +459,12 @@ extension GameVision on GameEngine {
           loginIssue = null;
           return true;
         }
-        loginIssue = 'Đã đóng Thông Báo nhưng chưa xác nhận được giao diện Phủ trạch.';
+        loginIssue = closedNotice
+            ? 'Đã đóng Thông Báo nhưng chưa xác nhận được giao diện Phủ trạch.'
+            : 'Chưa xác nhận được giao diện Phủ trạch.';
+        if (!closedNotice && !_isDimmedOrEstateLike(frame)) {
+          return false;
+        }
         if (attempt + 1 < 4) {
           // Tap empty blue sky (below row-2 event icons) to clear dark overlay over Phủ Trạch.
           if (!await gameGesture(frame.width * 0.55, frame.height * 0.37)) {
@@ -342,14 +482,14 @@ extension GameVision on GameEngine {
           : null);
       loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được nút đóng.';
       if (close == null) return false;
-      loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa xác nhận được ô Hôm nay không nhắc lại.';
-      if (!await _ensureChecked(
+      // Best-effort mute checkbox; never abort closing the notice if verification fails.
+      await _ensureChecked(
         frame.width * 0.60, frame.height * 0.864, frame.width * 0.035,
-      )) {
-        return false;
-      }
-      loginIssue = 'Đã tích ô nhưng chưa đóng được hộp Thông Báo.';
+      );
+      if (cancelled) return false;
+      loginIssue = 'Đã thấy hộp Thông Báo nhưng chưa đóng được hộp Thông Báo.';
       if (!await gameGesture(close.x, close.y)) return false;
+      closedNotice = true;
       await Future<void>.delayed(const Duration(milliseconds: 650));
     }
     return false;
@@ -359,21 +499,41 @@ extension GameVision on GameEngine {
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
     if (screen == null || cancelled) return false;
-    final arrow = _findLoginFormArrow(screen);
+    var arrow = _findLoginFormArrow(screen);
+    if (arrow == null) {
+      final template = await _loadTemplate('assets/game_vision/saved_accounts_arrow.png');
+      final match = template == null
+          ? null
+          : GameImageMatcher.findInImage(
+              screen,
+              template,
+              referenceScreenWidth: 720,
+              searchRegion: const Rect.fromLTRB(0.66, 0.33, 0.88, 0.56),
+              minimumSeparation: 0.015,
+            );
+      if (match != null) {
+        arrow = (x: match.x, y: match.y);
+      }
+    }
     if (arrow == null ||
         (username.y - arrow.y).abs() > 0.025 * screen.width ||
         username.x < 0.24 * screen.width || username.x >= arrow.x) {
       return false;
     }
-    final y = (arrow.y + 0.47 * screen.width).round();
     final offset = (0.035 * screen.width).round();
-    if (y - offset < 0 || y + offset >= screen.height) return false;
-    final cyan = [y - offset, y + offset].every((row) =>
-        [0.28, 0.36, 0.65, 0.73].every((fraction) =>
-            _isCyanLoginButton(
-              screen.getPixel((screen.width * fraction).round(), row),
-            )));
-    return cyan && await gameGesture(screen.width / 2, y.toDouble());
+    for (final dyFrac in const [0.47, 0.45, 0.48, 0.43, 0.50, 0.41, 0.39, 0.38]) {
+      final y = (arrow.y + dyFrac * screen.width).round();
+      if (y - offset < 0 || y + offset >= screen.height) continue;
+      final cyan = [y - offset, y + offset].every((row) =>
+          [0.28, 0.36, 0.65, 0.73].every((fraction) =>
+              _isCyanLoginButton(
+                screen.getPixel((screen.width * fraction).round(), row),
+              )));
+      if (cyan) {
+        return gameGesture(screen.width / 2, y.toDouble());
+      }
+    }
+    return false;
   }
 
   Future<bool> tapSavedAccountsArrow(List<GameText> labels) async {
@@ -381,16 +541,19 @@ extension GameVision on GameEngine {
       (item) => matchesText(item.text, 'đăng nhập tài khoản game'),
     ).singleOrNull;
     final recovery = labels.where(
-      (item) => matchesText(item.text, 'quên mật khẩu'),
+      (item) => containsText(item.text, 'quên mật khẩu'),
     ).singleOrNull;
+    final isMergedRecovery =
+        recovery != null && containsText(recovery.text, 'đăng ký');
     if (title != null && recovery != null &&
-        (recovery.x <= title.x || recovery.y <= title.y)) {
+        ((!isMergedRecovery && recovery.x <= title.x) ||
+            (isMergedRecovery && recovery.right <= title.x) ||
+            recovery.y <= title.y)) {
       return false;
     }
     final template = await _loadTemplate('assets/game_vision/saved_accounts_arrow.png');
-    final previousIssue = loginIssue;
     if (recovery == null) {
-      loginIssue = '${previousIssue ?? ''} Không lấy được ảnh để kiểm tra mũi tên.';
+      loginIssue = 'Không lấy được ảnh để kiểm tra mũi tên.';
     }
     final bytes = await capture();
     final screen = bytes == null ? null : img.decodeImage(bytes);
@@ -408,20 +571,22 @@ extension GameVision on GameEngine {
     if (recovery == null) {
       // Confirm the form layout on the same frame as the arrow, even if OCR
       // missed both labels. The cyan submit button is well below the arrow.
-      loginIssue = '${previousIssue ?? ''} Ảnh chụp không khớp mẫu mũi tên.';
+      loginIssue = 'Ảnh chụp không khớp mẫu mũi tên.';
       final target = arrow == null
           ? _findLoginFormArrow(screen)
           : (x: arrow.x, y: arrow.y);
       if (target == null) return false;
-      loginIssue = '${previousIssue ?? ''} Đã thấy mũi tên, '
-          'chưa xác nhận được nút Đăng nhập màu xanh.';
-      final y = (target.y + screen.width * 0.47).round();
-      if (y >= screen.height) return false;
-      final cyan = [0.28, 0.36, 0.65, 0.73].every((fraction) =>
-          _isCyanLoginButton(screen.getPixel((screen.width * fraction).round(), y)));
+      loginIssue = 'Đã thấy mũi tên, chưa xác nhận được nút Đăng nhập màu xanh.';
+      final cyan = const [0.47, 0.45, 0.43, 0.48, 0.41].any((dyFrac) {
+        final y = (target.y + screen.width * dyFrac).round();
+        if (y < 0 || y >= screen.height) return false;
+        return [0.28, 0.36, 0.65, 0.73].every((fraction) =>
+            _isCyanLoginButton(
+              screen.getPixel((screen.width * fraction).round(), y),
+            ));
+      });
       if (!cyan) return false;
-      loginIssue = '${previousIssue ?? ''} Đã xác nhận mũi tên và nút xanh, '
-          'Android chưa xác nhận thao tác chạm.';
+      loginIssue = 'Đã xác nhận mũi tên và nút xanh, Android chưa xác nhận thao tác chạm.';
       return gameGesture(target.x, target.y);
     }
     if (arrow != null) return gameGesture(arrow.x, arrow.y);
@@ -432,18 +597,20 @@ extension GameVision on GameEngine {
       return false;
     }
     // The username field lies between the title and recovery link.
-    final x = title.x + 1.32 * (recovery.x - title.x);
+    final x = isMergedRecovery
+        ? title.x + 0.75 * (recovery.right - title.x)
+        : title.x + 1.32 * (recovery.x - title.x);
     final y = title.y + 0.46 * (recovery.y - title.y);
     return gameGesture(x, y);
   }
 
   ({double x, double y})? _findLoginFormArrow(img.Image screen) {
     // The arrow sits at the right edge of the username field in the
-    // centered login dialog. Look for its downward V on a white background.
+    // centered login dialog. Look for its downward V on a white background
+    // across a horizontal band (0.70..0.82 * W, step 2) to cover 720p/1080p+.
     final scale = screen.width / 572;
     final arm = (6 * scale).round();
     if (arm < 3) return null;
-    final x = (screen.width * 0.772).round();
     bool gray(int px, int py) {
       if (px < 0 || py < 0 || px >= screen.width || py >= screen.height) {
         return false;
@@ -454,23 +621,39 @@ extension GameVision on GameEngine {
           (pixel.g - pixel.b).abs() <= 28;
     }
 
+    final minX = (screen.width * 0.70).round();
+    final maxX = (screen.width * 0.82).round();
     final top = (screen.height * 0.38).round();
     final bottom = (screen.height * 0.49).round();
-    int? arrowY;
+
+    var sumX = 0.0;
+    var count = 0;
+    int? firstX;
+    int? firstY;
     for (var y = top; y <= bottom; y++) {
-      if (!gray(x - arm, y) || !gray(x + arm, y) ||
-          !gray(x, y + arm)) {
-        continue;
+      for (var x = minX; x <= maxX; x += 2) {
+        if (x - 2 * arm < 0 || x + 2 * arm >= screen.width) continue;
+        if (!gray(x - arm, y) || !gray(x + arm, y) || !gray(x, y + arm)) {
+          continue;
+        }
+        final surround = [x - 2 * arm, x + 2 * arm].every((px) {
+          final pixel = screen.getPixel(px, y);
+          return pixel.r >= 235 && pixel.g >= 235 && pixel.b >= 235;
+        });
+        if (!surround || gray(x, y)) continue;
+        if (firstY != null &&
+            ((y - firstY).abs() > 2 * arm || (x - firstX!).abs() > 2 * arm)) {
+          return null;
+        }
+        firstX ??= x;
+        firstY ??= y;
+        sumX += x;
+        count++;
       }
-      final surround = [x - 2 * arm, x + 2 * arm].every((px) {
-        final pixel = screen.getPixel(px, y);
-        return pixel.r >= 235 && pixel.g >= 235 && pixel.b >= 235;
-      });
-      if (!surround || gray(x, y)) continue;
-      if (arrowY != null && y - arrowY > arm) return null;
-      arrowY ??= y;
     }
-    return arrowY == null ? null : (x: x.toDouble(), y: arrowY + arm / 2);
+    return count == 0 || firstY == null
+        ? null
+        : (x: sumX / count, y: firstY + arm / 2);
   }
 
   Future<bool?> exileReadyBadge() async {

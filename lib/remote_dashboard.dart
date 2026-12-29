@@ -6,7 +6,6 @@ import 'app_updater.dart';
 import 'auto_scheduler.dart';
 import 'calculators_page.dart';
 import 'cloud_transport.dart';
-import 'task_preset.dart';
 
 /// Implement this interface with an authenticated transport before enabling remote commands.
 abstract class RemoteTransport {
@@ -189,8 +188,10 @@ class _AutoModeShellState extends State<AutoModeShell> {
   int tab = 0;
   final tasks = <String>[
     'Phủ trạch',
+    'Tăng cấp môn khách',
     'Binh khố',
     'Hoàng cung',
+    'Xử lý nội các',
     'Lưu đày',
     'Thông thương',
     'Nhà lao',
@@ -199,6 +200,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     'Tàng Kinh Các',
     'Thư viện',
     'Thảo phạt',
+    'Vượt ải',
     'Bảng xếp hạng',
     'Hòm thư',
     'Trưng thu quan phủ',
@@ -237,23 +239,71 @@ class _AutoModeShellState extends State<AutoModeShell> {
   bool _checkingUpdate = false;
   RemoteSnapshot? _manualRemoteSnapshot;
   bool _refreshingRemote = false;
+  RemoteTransport? _watchedTransport;
+  Stream<RemoteSnapshot>? _remoteStream;
 
   RemoteTransport? get _effectiveTransport =>
       widget.transport ?? _cloudTransport;
 
+  void _syncRemoteStream() {
+    final transport = _effectiveTransport;
+    if (!identical(transport, _watchedTransport)) {
+      _watchedTransport = transport;
+      _remoteStream = transport?.watch();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    cloudConfigRevision.addListener(_onCloudConfigRevisionChanged);
+    _syncRemoteStream();
     restore();
   }
 
   @override
+  void didUpdateWidget(covariant AutoModeShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.transport, oldWidget.transport)) {
+      _syncRemoteStream();
+    }
+  }
+
+  @override
   void dispose() {
+    cloudConfigRevision.removeListener(_onCloudConfigRevisionChanged);
     _cloudUrlCtrl.dispose();
     _cloudTokenCtrl.dispose();
     _cloudDeviceCtrl.dispose();
     _runsPerDayCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _onCloudConfigRevisionChanged() async {
+    final cloudCfg = await CloudConnectionConfig.load();
+    final savedProfiles = await ProfileStorage.load();
+    final savedScheduler = AutoScheduler();
+    try {
+      await savedScheduler.load();
+    } catch (_) {}
+    if (!mounted) return;
+    final configChanged = cloudCfg.normalizedBaseUrl != _cloudConfig.normalizedBaseUrl ||
+        cloudCfg.runnerToken != _cloudConfig.runnerToken ||
+        cloudCfg.deviceName != _cloudConfig.deviceName;
+    final nextTransport = !cloudCfg.isConfigured
+        ? null
+        : (configChanged || _cloudTransport == null
+            ? HttpCloudTransport(cloudCfg)
+            : _cloudTransport);
+    _runsPerDayCtrl.text = savedScheduler.globalRunsPerDay.toString();
+    setState(() {
+      _cloudConfig = cloudCfg;
+      _cloudTransport = nextTransport;
+      _cloudAutoConnect = cloudCfg.autoConnect;
+      profiles = savedProfiles;
+      scheduler = savedScheduler;
+      _syncRemoteStream();
+    });
   }
 
   Future<void> restore() async {
@@ -287,6 +337,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
       mode = savedMode;
       scheduler = savedScheduler;
       loaded = true;
+      _syncRemoteStream();
     });
     _checkUpdateSilently();
   }
@@ -325,9 +376,11 @@ class _AutoModeShellState extends State<AutoModeShell> {
     String? errorMsg;
     await showDialog<void>(
       context: context,
-      barrierDismissible: !downloading,
+      barrierDismissible: false,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
+        builder: (ctx, setDlgState) => PopScope(
+          canPop: !downloading,
+          child: AlertDialog(
           title: Text(
             res.hasUpdate
                 ? 'Có bản mới TLQLG v${res.remote.versionName}'
@@ -412,6 +465,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
               ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -431,6 +485,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     setState(() {
       _cloudConfig = next;
       _cloudTransport = nextTransport;
+      _syncRemoteStream();
       _cloudTesting = testNow && next.isConfigured;
       _cloudStatusMessage = next.isConfigured
           ? (testNow ? 'Đang kiểm tra kết nối tới TLQLG Cloud...' : 'Đã lưu cấu hình Cloud.')
@@ -481,53 +536,18 @@ class _AutoModeShellState extends State<AutoModeShell> {
     try {
       final bridge = CloudRunnerBridge(_cloudConfig);
       final bundle = await bridge.syncFromCloud();
-      final existing = await ProfileStorage.load();
-      final merged = <AccountProfile>[...existing];
-      var added = 0;
-      for (final item in bundle.accounts) {
-        final idx = merged.indexWhere(
-          (p) =>
-              p.username.toLowerCase() == item.profile.username.toLowerCase() &&
-              p.server == item.profile.server,
-        );
-        if (idx >= 0) {
-          merged[idx] = item.profile;
-        } else {
-          merged.add(item.profile);
-          added++;
-        }
-      }
-      await ProfileStorage.save(merged);
-      final allGroups = {
-        ...await ProfileStorage.loadGroups(),
-        ...bundle.groups,
-      }.toList();
-      await ProfileStorage.saveGroups(allGroups);
-      if (bundle.groupPresets.isNotEmpty) {
-        final mergedGrpPresets = {
-          ...await TaskPresetStorage.loadGroupPresets(),
-          ...bundle.groupPresets,
-        };
-        await TaskPresetStorage.saveGroupPresets(mergedGrpPresets);
-      }
-      if (bundle.accountPresets.isNotEmpty) {
-        final mergedAccPresets = {
-          ...await TaskPresetStorage.loadAccountPresets(),
-          ...bundle.accountPresets,
-        };
-        await TaskPresetStorage.saveAccountPresets(mergedAccPresets);
-      }
       final sched = scheduler ?? AutoScheduler();
-      await sched.load();
-      CloudRunnerBridge.applyConfigToScheduler(bundle.defaultConfig, sched);
-      await sched.save();
-      cloudConfigRevision.value++;
+      final result = await CloudRunnerBridge.applySyncBundleToLocal(
+        bundle,
+        scheduler: sched,
+      );
       if (!mounted) return;
+      _runsPerDayCtrl.text = sched.globalRunsPerDay.toString();
       setState(() {
-        profiles = merged;
+        profiles = result.profiles;
         scheduler = sched;
         _cloudStatusMessage =
-            '✓ Đã đồng bộ ${bundle.accounts.length} tài khoản ($added mới) & ${bundle.groups.length} nhóm từ Cloud.';
+            '✓ Đã đồng bộ ${bundle.accounts.length} tài khoản (${result.added} mới, ${result.removed} đã xóa) & ${bundle.groups.length} nhóm từ Cloud.';
       });
     } catch (e) {
       if (!mounted) return;
@@ -595,7 +615,7 @@ class _AutoModeShellState extends State<AutoModeShell> {
     await current.load();
     if (enabled != null) current.autoScheduleEnabled = enabled;
     if (runsPerDay != null) {
-      current.globalRunsPerDay = runsPerDay.clamp(1, 96);
+      current.globalRunsPerDay = runsPerDay.clamp(1, 100);
       _runsPerDayCtrl.text = current.globalRunsPerDay.toString();
     }
     if (resetTimers) {
@@ -1052,14 +1072,14 @@ class _AutoModeShellState extends State<AutoModeShell> {
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       decoration: const InputDecoration(
                         labelText: 'Số lượt / ngày',
-                        hintText: '1 - 96',
+                        hintText: '1 - 100',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       onChanged: (val) {
                         final n = int.tryParse(val.trim());
                         if (n != null && n >= 1) {
-                          _updateSchedule247(runsPerDay: n.clamp(1, 96));
+                          _updateSchedule247(runsPerDay: n.clamp(1, 100));
                         }
                       },
                     ),
@@ -1300,7 +1320,23 @@ class _AutoModeShellState extends State<AutoModeShell> {
                   'Tự gửi nhịp tim & nhận lệnh chạy/dò Kinh Thành từ Web Dashboard',
                 ),
                 value: _cloudAutoConnect,
-                onChanged: (v) => setState(() => _cloudAutoConnect = v),
+                onChanged: (v) async {
+                  setState(() => _cloudAutoConnect = v);
+                  final next = _cloudConfig.copyWith(
+                    serverUrl: _cloudUrlCtrl.text.trim().isNotEmpty
+                        ? _cloudUrlCtrl.text.trim()
+                        : _cloudConfig.serverUrl,
+                    runnerToken: _cloudTokenCtrl.text.trim().isNotEmpty
+                        ? _cloudTokenCtrl.text.trim()
+                        : _cloudConfig.runnerToken,
+                    deviceName: _cloudDeviceCtrl.text.trim().isNotEmpty
+                        ? _cloudDeviceCtrl.text.trim()
+                        : _cloudConfig.deviceName,
+                    autoConnect: v,
+                  );
+                  _cloudConfig = next;
+                  await next.save();
+                },
               ),
               if (_cloudStatusMessage != null)
                 Padding(
@@ -1411,13 +1447,14 @@ class _AutoModeShellState extends State<AutoModeShell> {
       );
 
   Widget remote() => StreamBuilder<RemoteSnapshot>(
-        stream: _effectiveTransport?.watch(),
+        stream: _remoteStream,
         builder: (context, snapshot) {
           final d = snapshot.data ?? _manualRemoteSnapshot;
           final online = d != null &&
               !snapshot.hasError &&
               (d.runners.any((r) => r.online) ||
-                  DateTime.now().difference(d.lastSeen).inSeconds < 30);
+                  (d.lastSeen.millisecondsSinceEpoch > 0 &&
+                      DateTime.now().difference(d.lastSeen).inSeconds <= 45));
           final kpi = d?.kpi;
           final onlineCount = kpi?.onlineRunners ??
               (d?.runners.where((r) => r.online).length ?? (online ? 1 : 0));

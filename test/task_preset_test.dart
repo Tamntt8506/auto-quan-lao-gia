@@ -261,4 +261,63 @@ void main() {
     expect(res.outcome, TaskOutcome.completed);
     expect(res.confirmedAttempts, 1);
   });
+
+  test('ProfileTaskPreset includes Xử lý nội các and normalizes Cloud lmBuildMode safely', () {
+    expect(ProfileTaskPreset.allSupportedTasks, contains('Xử lý nội các'));
+    final group2 = ProfileTaskPreset.taskGroups[1];
+    expect(group2.title, contains('Bản Đồ'));
+    expect(group2.items, contains('Xử lý nội các'));
+
+    final p400 = ProfileTaskPreset.fromCloudConfig(
+      {'lmBuildMode': 'item_400'},
+      const ['Liên minh', 'Xử lý nội các'],
+    );
+    expect(p400.extendedConfig.alliance.buildMode, 'item');
+    expect(p400.tasks['Xử lý nội các'], isTrue);
+
+    final p1200 = ProfileTaskPreset.fromCloudConfig(
+      {'lmBuildMode': 'item_1200'},
+      const ['Liên minh'],
+    );
+    expect(p1200.extendedConfig.alliance.buildMode, 'item');
+
+    final pUnknown = ProfileTaskPreset.fromCloudConfig(
+      {'lmBuildMode': 'knb_200_unsafe'},
+      const ['Liên minh'],
+    );
+    expect(pUnknown.extendedConfig.alliance.buildMode, 'off');
+  });
+
+  testWidgets('showTaskPresetEditorDialog does not crash on unknown or legacy lmBuildMode', (tester) async {
+    const presetWithLegacy = ProfileTaskPreset(
+      tasks: {'Liên minh': true},
+      extendedConfig: ExtendedTasksConfig(
+        alliance: AllianceTaskConfig(buildMode: 'item_400'),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () {
+                showTaskPresetEditorDialog(
+                  context,
+                  title: 'Test Preset',
+                  subtitle: 'Legacy buildMode',
+                  initialPreset: presetWithLegacy,
+                  hasExistingOverride: false,
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Test Preset'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

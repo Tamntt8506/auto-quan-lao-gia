@@ -197,4 +197,143 @@ void main() {
     expect(GameCalculators.staminaPerPillForVip(7), 5);
     expect(GameCalculators.baronSetsForRankUpgrade(0, 3), 13);
   });
+
+  test('Multi-server blockedUntil isolates same username across different servers', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler();
+    const acc552 = AccountProfile(username: 'mocqueanh', server: 552);
+    const acc555 = AccountProfile(username: 'mocqueanh', server: 555);
+    final executed = <String>[];
+
+    await scheduler.run(
+      profiles: [acc552, acc555],
+      tasks: ['Phủ trạch'],
+      login: (p) async => p.server == 552
+          ? TaskOutcome.duplicateLogin
+          : TaskOutcome.completed,
+      execute: (p, task, _) async {
+        executed.add('${p.username}@${p.server}:$task');
+        return (outcome: TaskOutcome.completed, confirmedAttempts: 1);
+      },
+      onUpdate: () {},
+    );
+
+    expect(scheduler.remaining(acc552), greaterThan(Duration.zero));
+    expect(scheduler.remaining(acc555), Duration.zero);
+    expect(executed, ['mocqueanh@555:Phủ trạch']);
+
+    // Clearing block on 552 leaves 555 unaffected and removes 552 block.
+    await scheduler.clearBlock(acc552);
+    expect(scheduler.remaining(acc552), Duration.zero);
+  });
+
+  test('duplicateLogin immediately moves to remaining profiles without spin-waiting', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler()
+      ..loginConflictMode = LoginConflictMode.yieldPlayer
+      ..conflictWaitMinutes = 60;
+    const p1 = AccountProfile(username: 'acc_dup_login', server: 552);
+    const p2 = AccountProfile(username: 'acc_dup_task', server: 552);
+    const p3 = AccountProfile(username: 'acc_ok', server: 552);
+    final executed = <String>[];
+
+    final sw = Stopwatch()..start();
+    await scheduler.run(
+      profiles: [p1, p2, p3],
+      tasks: ['Phủ trạch', 'Thư viện'],
+      login: (p) async => p.username == 'acc_dup_login'
+          ? TaskOutcome.duplicateLogin
+          : TaskOutcome.completed,
+      execute: (p, task, _) async {
+        executed.add('${p.username}:$task');
+        if (p.username == 'acc_dup_task' && task == 'Phủ trạch') {
+          return (outcome: TaskOutcome.duplicateLogin, confirmedAttempts: 0);
+        }
+        return (outcome: TaskOutcome.completed, confirmedAttempts: 1);
+      },
+      onUpdate: () {},
+    );
+    sw.stop();
+
+    expect(sw.elapsedMilliseconds, lessThan(2000));
+    expect(executed, [
+      'acc_dup_task:Phủ trạch',
+      'acc_ok:Phủ trạch',
+      'acc_ok:Thư viện',
+    ]);
+    expect(scheduler.remaining(p1), greaterThan(Duration.zero));
+    expect(scheduler.remaining(p2), greaterThan(Duration.zero));
+    expect(scheduler.remaining(p3), Duration.zero);
+    expect(scheduler.status, 'Finished with skips');
+  });
+
+  test('Login uncertain retries once after recovery and preserves real loginIssue note', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler();
+    const pRetryOk = AccountProfile(username: 'acc_retry_ok', server: 552);
+    const pRetryFail = AccountProfile(username: 'acc_retry_fail', server: 552);
+    final loginAttempts = <String, int>{};
+    String? currentIssue;
+    var recoveries = 0;
+
+    await scheduler.run(
+      profiles: [pRetryOk, pRetryFail],
+      tasks: ['Phủ trạch'],
+      getLoginIssue: () => currentIssue,
+      recoverAfterFailure: () async {
+        recoveries++;
+        return true;
+      },
+      login: (p) async {
+        final count = (loginAttempts[p.username] ?? 0) + 1;
+        loginAttempts[p.username] = count;
+        if (p.username == 'acc_retry_ok') {
+          if (count == 1) {
+            currentIssue = 'Màn hình đang lag';
+            return TaskOutcome.uncertain;
+          }
+          currentIssue = null;
+          return TaskOutcome.completed;
+        }
+        currentIssue = 'Không thấy tài khoản trong danh sách game';
+        return TaskOutcome.uncertain;
+      },
+      execute: (p, task, _) async =>
+          (outcome: TaskOutcome.completed, confirmedAttempts: 1),
+      onUpdate: () {},
+    );
+
+    expect(loginAttempts['acc_retry_ok'], 2);
+    expect(loginAttempts['acc_retry_fail'], 2);
+    expect(recoveries, greaterThanOrEqualTo(2));
+
+    final failLog = scheduler.runLogs
+        .firstWhere((l) => l.username == 'acc_retry_fail');
+    expect(failLog.status, 'Lỗi đăng nhập');
+    expect(failLog.steps.single.note, 'Không thấy tài khoản trong danh sách game');
+
+    final okLog = scheduler.runLogs
+        .firstWhere((l) => l.username == 'acc_retry_ok');
+    expect(okLog.status, 'Hoàn tất (1/1)');
+  });
+
+  test('Run summary counts completed and noFreeAttempts distinctly and allows runsPerDay up to 100', () async {
+    SharedPreferences.setMockInitialValues({});
+    final scheduler = AutoScheduler();
+    const p = AccountProfile(username: 'healthy_acc', server: 552);
+
+    await scheduler.run(
+      profiles: [p],
+      tasks: ['Phủ trạch', 'Binh khố', 'Hoàng cung'],
+      login: (_) async => TaskOutcome.completed,
+      execute: (_, task, _) async => task == 'Phủ trạch'
+          ? (outcome: TaskOutcome.completed, confirmedAttempts: 2)
+          : (outcome: TaskOutcome.noFreeAttempts, confirmedAttempts: 0),
+      onUpdate: () {},
+    );
+
+    expect(scheduler.runLogs.first.status, 'Hoàn tất (1 xong, 2 hết lượt/3)');
+    expect(AutoScheduler.intervalMinutesForRuns(100), 14);
+    expect(AutoScheduler.intervalMinutesForRuns(96), 15);
+  });
 }

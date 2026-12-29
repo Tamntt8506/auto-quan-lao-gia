@@ -1,6 +1,8 @@
+import 'dart:ui';
 import 'package:auto_quan/account_profile.dart';
 import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/game_engine.dart';
+import 'package:auto_quan/game_image_matcher.dart';
 import 'package:auto_quan/game_vision.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +15,9 @@ class _NoEntryOcrEngine extends GameEngine {
     Future<bool> Function(GameText)? muteEstateNotice,
     Future<bool> Function()? recoverEstateVisually,
     Future<bool> Function()? tapEntryAccountSwitchVisually,
+    Future<bool> Function()? recoverToEstate,
     bool preferQuickBackExit = false,
+    int depth = 0,
   }) async => [];
 }
 
@@ -155,6 +159,7 @@ void main() {
           label('Phủ Trạch', 130, 1260),
           label('Môn Khách', 52, 1260),
           label('Kinh Thành', 216, 1260),
+          if (dismissed >= 2) label('Sư gia', 90, 820),
           if (dismissed < 2) ...[
             if (dismissed == 0) label('Thông Báo', 285, 238),
             label('Hoạt Động Đặc Biệt', 283, 290),
@@ -666,5 +671,181 @@ void main() {
     expect(captures, 2);
     expect(tappedX, closeTo(66, 2));
     expect(tappedY, closeTo(96.2, 2));
+  });
+
+  test('GameImageMatcher matches white-bg saved_accounts_arrow.png on white 1080p screen with ±2px refinement', () async {
+    final data = await rootBundle.load('assets/game_vision/saved_accounts_arrow.png');
+    final arrow720 = img.decodePng(data.buffer.asUint8List(
+      data.offsetInBytes, data.lengthInBytes,
+    ))!;
+    // Scale template 1.5x to simulate 1080p and composite onto an odd pixel (799, 981) on pure white!
+    final arrow1080 = img.copyResize(
+      arrow720,
+      width: (arrow720.width * 1080 / 720).round(),
+      interpolation: img.Interpolation.average,
+    );
+    final whiteScreen = img.Image(width: 1080, height: 2340);
+    img.fill(whiteScreen, color: img.ColorRgb8(255, 255, 255));
+
+    // Pure white screen with no arrow must return null.
+    final noMatch = GameImageMatcher.findInImage(
+      whiteScreen,
+      arrow720,
+      referenceScreenWidth: 720,
+      searchRegion: const Rect.fromLTRB(0.66, 0.33, 0.88, 0.56),
+      minimumSeparation: 0.015,
+    );
+    expect(noMatch, isNull);
+
+    // Composite at odd coordinates (~0.741*1080 = 799, ~0.42*2340 = 981) so coarse step=2 misses exact center.
+    img.compositeImage(whiteScreen, arrow1080, dstX: 799, dstY: 981);
+    final match = GameImageMatcher.findInImage(
+      whiteScreen,
+      arrow720,
+      referenceScreenWidth: 720,
+      searchRegion: const Rect.fromLTRB(0.66, 0.33, 0.88, 0.56),
+      minimumSeparation: 0.015,
+    );
+    expect(match, isNotNull);
+    expect(match!.x, closeTo(799 + arrow1080.width / 2, 2));
+    expect(match.y, closeTo(981 + arrow1080.height / 2, 2));
+  });
+
+  test('recoverEstateVisually does not tap sky or claim notice closed on bright non-estate frame', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var taps = 0;
+    final brightFrame = img.Image(width: 120, height: 260);
+    img.fill(brightFrame, color: img.ColorRgb8(245, 245, 245));
+    final encoded = img.encodePng(brightFrame);
+
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return encoded;
+      if (call.method == 'gameGesture') {
+        taps++;
+        return true;
+      }
+      throw StateError(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine();
+    expect(await engine.recoverEstateVisually(), isFalse);
+    expect(taps, 0);
+    expect(engine.loginIssue, 'Chưa xác nhận được giao diện Phủ trạch.');
+  });
+
+  test('tapSavedAccountsArrow handles merged Đăng ký Quên mật khẩu, 1080p 0.741x arrow, and clean loginIssue', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final screen = img.Image(width: 1080, height: 2340);
+    img.fill(screen, color: img.ColorRgb8(255, 255, 255));
+    // Draw cyan submit button at dy = 0.43 * width below arrow (y ≈ 1000 + 464 = 1464)
+    img.fillRect(screen, x1: 180, y1: 1420, x2: 900, y2: 1520,
+        color: img.ColorRgb8(82, 164, 199));
+    // Draw downward chevron at x = 0.741 * 1080 = 800, y = 1000, arm = 11
+    final gray = img.ColorRgb8(130, 134, 138);
+    img.drawLine(screen, x1: 789, y1: 995, x2: 800, y2: 1006, color: gray);
+    img.drawLine(screen, x1: 800, y1: 1006, x2: 811, y2: 995, color: gray);
+    final encoded = img.encodePng(screen);
+    final taps = <({double x, double y})>[];
+
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return encoded;
+      if (call.method == 'gameGesture') {
+        taps.add((
+          x: (call.arguments['x'] as num).toDouble(),
+          y: (call.arguments['y'] as num).toDouble(),
+        ));
+        return true;
+      }
+      throw StateError(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final engine = GameEngine()..loginIssue = 'Stale unrelated error.';
+    // 1. Visual-only (no labels): finds chevron at 0.741*W and cyan at 0.43*W, no stale prefix.
+    expect(await engine.tapSavedAccountsArrow([]), isTrue);
+    expect(taps.last.x, closeTo(800, 4));
+    expect(engine.loginIssue, isNot(contains('Stale unrelated error.')));
+
+    // 2. Merged "Đăng ký Quên mật khẩu" where recovery.x <= title.x still computes right-anchored tap.
+    final blankWhite = img.Image(width: 1080, height: 2340);
+    img.fill(blankWhite, color: img.ColorRgb8(255, 255, 255));
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return img.encodePng(blankWhite);
+      if (call.method == 'gameGesture') {
+        taps.add((
+          x: (call.arguments['x'] as num).toDouble(),
+          y: (call.arguments['y'] as num).toDouble(),
+        ));
+        return true;
+      }
+      throw StateError(call.method);
+    });
+    final mergedLabels = [
+      GameText.fromMap({'text': 'Đăng nhập tài khoản game', 'left': 260, 'right': 820, 'top': 720, 'bottom': 770}),
+      GameText.fromMap({'text': 'Đăng ký Quên mật khẩu', 'left': 180, 'right': 880, 'top': 1260, 'bottom': 1300}),
+    ];
+    expect(await engine.tapSavedAccountsArrow(mergedLabels), isTrue);
+    expect(taps.last.x, inInclusiveRange(760, 840));
+  });
+
+  test('tapGameLoginChoice taps cyan-verified directGameBtn when Google OCR is missing', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final screen = img.Image(width: 200, height: 180);
+    img.fill(screen, color: img.ColorRgb8(55, 112, 220));
+    img.fillRect(screen, x1: 20, y1: 34, x2: 176, y2: 66,
+        color: img.ColorRgb8(82, 164, 199));
+    var tapped = false;
+
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return img.encodePng(screen);
+      if (call.method == 'gameGesture') {
+        expect(call.arguments['y'], closeTo(50, 2));
+        tapped = true;
+        return true;
+      }
+      throw StateError(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    final labels = [
+      GameText.fromMap({'text': 'Đăng nhập tài khoản game', 'left': 60, 'right': 140, 'top': 40, 'bottom': 60}),
+      GameText.fromMap({'text': 'Đăng nhập Facebook', 'left': 60, 'right': 140, 'top': 80, 'bottom': 100}),
+    ];
+    expect(await GameEngine().tapGameLoginChoice(labels), isTrue);
+    expect(tapped, isTrue);
+  });
+
+  test('tapEstateAvatar falls back to Phẩm/Thể Lực or footer when Xuất Phủ is missed', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    double? tapX;
+    double? tapY;
+    final blank = img.encodePng(img.Image(width: 720, height: 1600));
+
+    messenger.setMockMethodCallHandler(GameEngine.channel, (call) async {
+      if (call.method == 'captureGame') return blank;
+      if (call.method == 'scanGame') {
+        return [
+          {'text': 'Chính Thất Phẩm', 'left': 150, 'right': 360, 'top': 140, 'bottom': 170},
+          {'text': 'Môn Khách', 'left': 20, 'right': 130, 'top': 1530, 'bottom': 1570},
+          {'text': 'Phủ Trạch', 'left': 150, 'right': 280, 'top': 1530, 'bottom': 1570},
+        ];
+      }
+      if (call.method == 'gameGesture') {
+        tapX = (call.arguments['x'] as num).toDouble();
+        tapY = (call.arguments['y'] as num).toDouble();
+        return true;
+      }
+      throw StateError(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(GameEngine.channel, null));
+
+    expect(await GameEngine().tapEstateAvatar(), isTrue);
+    expect(tapX, inInclusiveRange(720 * 0.08, 720 * 0.115));
+    expect(tapY, closeTo(155, 5));
   });
 }

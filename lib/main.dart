@@ -59,8 +59,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _schedule247Timer;
   CloudRunnerBridge? _cloudBridge;
   bool _cloudPollInFlight = false;
+  bool _cloudCommandBusy = false;
   String? _activeCloudCommandId;
+  String? _cloudLastError;
   final Map<String, String> _cloudAccountIdsByKey = {};
+  final List<CloudRunnerCommand> _pendingCloudCommands = [];
+  final Map<String, ProfileTaskPreset> _cloudRunOverridesByProfileKey = {};
+
+  static String _cloudAccountKey(String username, int server) =>
+      '${username.trim().toLowerCase()}@$server';
 
   final scheduler = AutoScheduler();
   final gameEngine = GameEngine();
@@ -74,6 +81,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// so the camera makes ONE smooth pass with zero back-and-forth swiping.
   static const _cityTaskOrder = <String>[
     'Hoàng cung',
+    'Xử lý nội các',
     'Thư viện',
     'Binh khố',
     'Lưu đày',
@@ -97,20 +105,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     'Nhất kỵ đương thiên',
   ];
 
+  /// End-of-run reward claim tasks that MUST run AFTER all Phủ Trạch, Kinh Thành,
+  /// and Phụ Bản tasks so Độ sôi nổi reaches maximum before claiming chests.
+  static const _endRewardTaskOrder = <String>[
+    'Hòm thư',
+    'Phúc lợi',
+    'Thưởng sự kiện',
+    'NV Ngày & Thành tựu',
+  ];
+
   static bool _isCityTask(String task) => _cityTaskOrder.contains(task);
   static bool _isFuBanTask(String task) => _fuBanTaskOrder.contains(task);
+  static bool _isEndRewardTask(String task) =>
+      _endRewardTaskOrder.contains(task);
 
   /// Orders Phủ Trạch tasks first, then Kinh Thành buildings in real map sweep order,
-  /// then Phụ Bản bottom-tab tasks so we never pan Kinh Thành looking for Phụ Bản.
+  /// then Phụ Bản bottom-tab tasks, and finally End-of-Run reward/daily-quest claims
+  /// so NV Ngày & Thành tựu claims maximum Độ sôi nổi & milestone chests (10..140).
   static List<String> _optimizeTaskOrder(List<String> input) {
     final estate = <String>[];
     final city = <String>[];
     final fuban = <String>[];
+    final endRewards = <String>[];
     for (final t in input) {
       if (_isCityTask(t)) {
         city.add(t);
       } else if (_isFuBanTask(t)) {
         fuban.add(t);
+      } else if (_isEndRewardTask(t)) {
+        endRewards.add(t);
       } else {
         estate.add(t);
       }
@@ -121,7 +144,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     fuban.sort(
       (a, b) => _fuBanTaskOrder.indexOf(a).compareTo(_fuBanTaskOrder.indexOf(b)),
     );
-    return [...estate, ...city, ...fuban];
+    endRewards.sort(
+      (a, b) => _endRewardTaskOrder
+          .indexOf(a)
+          .compareTo(_endRewardTaskOrder.indexOf(b)),
+    );
+    return [...estate, ...city, ...fuban, ...endRewards];
   }
 
   List<AccountProfile> profiles = [];
@@ -134,9 +162,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   final Map<String, bool> tasks = {
     'Phủ trạch': true,
+    'Tăng cấp môn khách': false,
     'Thư viện': true,
     'Binh khố': true,
     'Hoàng cung': true,
+    'Xử lý nội các': false,
     'Thảo phạt': true,
     'Lưu đày': true,
     'Thông thương': true,
@@ -146,6 +176,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     'Nhà lao': true,
     'Ngân hiệu': false,
     'Ghép thư miễn phí': false,
+    'Vượt ải': false,
     'Hòm thư': false,
     'Phúc lợi': false,
     'NV Ngày & Thành tựu': false,
@@ -214,6 +245,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _onCloudConfigChanged() {
     loadProfiles();
     _loadPresets();
+    _loadSavedTasks();
+    _loadAttemptLimits();
     loadProgress().then((_) => _syncSchedule247Timer());
     _reloadCloudRunner();
   }
@@ -315,13 +348,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         extendedConfig: scheduler.extendedConfig,
       );
 
-  ResolvedProfilePreset _resolveProfilePreset(AccountProfile profile) =>
-      TaskPresetStorage.resolve(
-        profile: profile,
-        globalDefault: _currentGlobalDefaultPreset(),
-        groupPresets: groupPresets,
-        accountPresets: accountPresets,
+  ResolvedProfilePreset _resolveProfilePreset(AccountProfile profile) {
+    final cloudOverride =
+        _cloudRunOverridesByProfileKey[TaskPresetStorage.accountKey(profile)];
+    if (cloudOverride != null) {
+      return ResolvedProfilePreset(
+        preset: cloudOverride,
+        source: 'cloud',
+        sourceLabel: 'Cloud',
       );
+    }
+    return TaskPresetStorage.resolve(
+      profile: profile,
+      globalDefault: _currentGlobalDefaultPreset(),
+      groupPresets: groupPresets,
+      accountPresets: accountPresets,
+    );
+  }
 
   Future<void> _editGroupPreset(String groupName) async {
     final existing = groupPresets[groupName];
@@ -582,6 +625,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
+  void _drainPendingCloudCommands() {
+    if (_cloudCommandBusy || _autoBusy || _pendingCloudCommands.isEmpty) return;
+    final next = _pendingCloudCommands.removeAt(0);
+    _cloudCommandBusy = true;
+    unawaited(
+      _executeCloudCommand(next).whenComplete(() {
+        _cloudCommandBusy = false;
+        if (mounted) _drainPendingCloudCommands();
+      }),
+    );
+  }
+
+  List<String>? _resolvePriorityBossTasks(Object? rawPriorityBoss) {
+    if (rawPriorityBoss == null) return null;
+    final tokens = <String>[];
+    if (rawPriorityBoss is List) {
+      for (final item in rawPriorityBoss) {
+        final s = item.toString().trim();
+        if (s.isNotEmpty) tokens.add(s);
+      }
+    } else {
+      final raw = rawPriorityBoss.toString().trim();
+      if (raw.isEmpty) return null;
+      for (final part in raw.split(',')) {
+        final s = part.trim();
+        if (s.isNotEmpty) tokens.add(s);
+      }
+    }
+    if (tokens.isEmpty) return null;
+    final matched = <String>{};
+    for (final token in tokens) {
+      if (tasks.containsKey(token)) {
+        matched.add(token);
+        continue;
+      }
+      final low = token.toLowerCase();
+      if (low.contains('mông cổ') ||
+          low.contains('mong co') ||
+          low.contains('mongco')) {
+        matched.add('Boss Mông Cổ (12h-14h)');
+      }
+      if (low.contains('cát nhĩ đan') ||
+          low.contains('cat nhi dan') ||
+          low.contains('catnhidan') ||
+          low.contains('tam phiên') ||
+          low.contains('tam phien') ||
+          low.contains('tamphien')) {
+        matched.add('Boss Cát Nhĩ Đan (20h-21h)');
+      }
+    }
+    return matched.isEmpty ? null : matched.toList();
+  }
+
   Future<void> _cloudPollTick() async {
     final bridge = _cloudBridge;
     if (bridge == null || !bridge.isReady || _cloudPollInFlight) return;
@@ -600,20 +696,75 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             '${l.username} (${l.serverCode}): ${l.status}',
         ],
       );
-      final commands = await bridge.pollCommands();
-      for (final cmd in commands) {
-        await _executeCloudCommand(cmd);
+      final busy = _cloudCommandBusy || _autoBusy;
+      final commands = await bridge.pollCommands(onlyStop: busy);
+      if (_cloudLastError != null && mounted) {
+        setState(() => _cloudLastError = null);
+      } else {
+        _cloudLastError = null;
       }
-    } catch (_) {
-      // Transient network errors will auto-retry on next 8s tick.
+      for (final cmd in commands) {
+        if (cmd.action == 'stop' || cmd.action == 'pause') {
+          _pendingCloudCommands.removeWhere((c) => c.action == 'run_accounts');
+          stopAuto();
+          continue;
+        }
+        final alreadyQueued =
+            cmd.id.isNotEmpty && _pendingCloudCommands.any((c) => c.id == cmd.id);
+        if (!alreadyQueued) {
+          _pendingCloudCommands.add(cmd);
+        }
+      }
+      _drainPendingCloudCommands();
+    } catch (e) {
+      // Transient network errors auto-retry on next 8s tick; surface last error for diagnostics.
+      final msg = 'Lỗi kết nối Cloud: $e';
+      if (_cloudLastError != msg) {
+        _cloudLastError = msg;
+        if (mounted) setState(() {});
+      }
     } finally {
       _cloudPollInFlight = false;
     }
   }
 
   Future<void> _executeCloudCommand(CloudRunnerCommand cmd) async {
-    if (cmd.action == 'stop') {
+    if (cmd.action == 'stop' || cmd.action == 'pause') {
+      _pendingCloudCommands.removeWhere((c) => c.action == 'run_accounts');
       stopAuto();
+      return;
+    }
+    if (cmd.action == 'sync') {
+      final bridge = _cloudBridge;
+      if (bridge == null || !bridge.isReady) return;
+      try {
+        final bundle = await bridge.syncFromCloud(commandId: cmd.id);
+        await CloudRunnerBridge.applySyncBundleToLocal(
+          bundle,
+          scheduler: scheduler,
+        );
+        for (final item in bundle.accounts) {
+          if (item.id.isNotEmpty) {
+            _cloudAccountIdsByKey[_cloudAccountKey(
+              item.profile.username,
+              item.profile.server,
+            )] = item.id;
+          }
+        }
+        await Future.wait([
+          loadProfiles(),
+          _loadPresets(),
+          _loadSavedTasks(),
+          _loadAttemptLimits(),
+          loadProgress(),
+        ]);
+        _cloudLastError = null;
+        await bridge.completeCommand(cmd.id);
+        if (mounted) setState(() {});
+      } catch (e) {
+        _cloudLastError = 'Đồng bộ Cloud thất bại: $e';
+        if (mounted) setState(() {});
+      }
       return;
     }
     if (cmd.action == 'find_seat') {
@@ -626,8 +777,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (cmd.action == 'run_accounts') {
       if (_autoBusy) return;
       final rawAccs = (cmd.payload['accounts'] as List?) ?? const [];
-      if (rawAccs.isEmpty) return;
-      _activeCloudCommandId = cmd.id;
+      if (rawAccs.isEmpty) {
+        await _cloudBridge?.completeCommand(cmd.id);
+        return;
+      }
+
+      final batchProfiles = <AccountProfile>[];
+      final overrides = <String, ProfileTaskPreset>{};
+      var profilesMutated = false;
+      var schedulerMutated = false;
 
       for (final raw in rawAccs) {
         if (raw is! Map) continue;
@@ -641,54 +799,74 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           character: (m['character'] as String? ?? '').trim(),
           selected: true,
         );
-        final k = scheduler.key(prof);
+        final cloudKey = _cloudAccountKey(prof.username, prof.server);
         if (m['accountId'] is String && (m['accountId'] as String).isNotEmpty) {
-          _cloudAccountIdsByKey[k] = m['accountId'] as String;
+          _cloudAccountIdsByKey[cloudKey] = m['accountId'] as String;
         }
-        final existingIdx = profiles.indexWhere((p) => scheduler.key(p) == k);
-        if (existingIdx >= 0) {
-          profiles[existingIdx] = profiles[existingIdx].copyWith(selected: true);
-        } else {
+        final existingIdx = profiles.indexWhere(
+          (p) => _cloudAccountKey(p.username, p.server) == cloudKey,
+        );
+        final effectiveProfile = existingIdx >= 0
+            ? profiles[existingIdx].copyWith(selected: true)
+            : prof;
+        if (existingIdx < 0) {
           profiles.add(prof);
+          profilesMutated = true;
         }
 
-        // Select ONLY this account so its individual 3-tier config & task list run accurately.
-        for (var i = 0; i < profiles.length; i++) {
-          profiles[i] = profiles[i].copyWith(
-            selected: scheduler.key(profiles[i]) == k,
-          );
+        final cfg = m['config'] is Map
+            ? Map<String, dynamic>.from(m['config'] as Map)
+            : const <String, dynamic>{};
+        final rawTasks = ((m['flutterTasks'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        final priorityBossTasks = _resolvePriorityBossTasks(m['priorityBoss']);
+        final effectiveTasks = (priorityBossTasks != null &&
+                priorityBossTasks.isNotEmpty)
+            ? priorityBossTasks
+            : (rawTasks.isNotEmpty
+                ? rawTasks
+                : CloudRunnerBridge.cloudConfigToTaskList(cfg));
+
+        final basePreset = ProfileTaskPreset.fromCloudConfig(cfg, effectiveTasks);
+        final mergedTasks = Map<String, bool>.from(basePreset.tasks);
+        for (final t in effectiveTasks) {
+          mergedTasks[t] = true;
+        }
+        overrides[TaskPresetStorage.accountKey(effectiveProfile)] =
+            basePreset.copyWith(tasks: mergedTasks);
+
+        if (cfg['loginConflictMode'] is String) {
+          scheduler.loginConflictMode =
+              LoginConflictMode.fromId(cfg['loginConflictMode'] as String);
+          schedulerMutated = true;
+        }
+        if (cfg['conflictWaitSeconds'] is num) {
+          final secs = (cfg['conflictWaitSeconds'] as num).toInt();
+          scheduler.conflictWaitMinutes = ((secs + 59) ~/ 60).clamp(1, 240);
+          schedulerMutated = true;
         }
 
-        if (m['flutterTasks'] is List) {
-          final taskSet =
-              (m['flutterTasks'] as List).map((e) => e.toString()).toSet();
-          if (taskSet.isNotEmpty) {
-            for (final tk in tasks.keys) {
-              tasks[tk] = taskSet.contains(tk);
-            }
-            await _saveSelectedTasks();
-          }
-        }
-
-        if (m['config'] is Map) {
-          final cfg = Map<String, dynamic>.from(m['config'] as Map);
-          CloudRunnerBridge.applyConfigToScheduler(cfg, scheduler);
-          final tpStages = (cfg['thaoPhatStages'] as num?)?.toInt();
-          if (tpStages != null && tpStages >= 1) {
-            _attemptInputs['Thảo phạt']?.text = tpStages.toString();
-          }
-          final ttStages = (cfg['thongThuongStages'] as num?)?.toInt();
-          if (ttStages != null && ttStages >= 1) {
-            _attemptInputs['Thông thương']?.text = ttStages.toString();
-          }
-          await scheduler.save();
-        }
-
-        await saveProfiles();
-        if (mounted) setState(() {});
-        await _startAuto();
-        if (gameEngine.cancelled) break;
+        batchProfiles.add(effectiveProfile);
       }
+
+      if (batchProfiles.isEmpty) {
+        await _cloudBridge?.completeCommand(cmd.id);
+        return;
+      }
+
+      if (profilesMutated) {
+        await saveProfiles();
+      }
+      if (schedulerMutated) {
+        await scheduler.save();
+      }
+      _activeCloudCommandId = cmd.id;
+      _cloudRunOverridesByProfileKey
+        ..clear()
+        ..addAll(overrides);
+      if (mounted) setState(() {});
+      await _startAuto(overrideProfiles: batchProfiles);
     }
   }
 
@@ -749,6 +927,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void stopAuto() {
+    _pendingCloudCommands.removeWhere((c) => c.action == 'run_accounts');
     gameEngine.stop();
     scheduler.stop();
     _customOverlayStatus = null;
@@ -840,6 +1019,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await checkAccessibility();
     }
     if (!accessibilityEnabled) {
+      _cloudRunOverridesByProfileKey.clear();
+      _activeCloudCommandId = null;
       if (mounted) {
         setState(
           () => _autoMessage = 'Trợ năng chưa bật. Hãy bật Trợ năng TLQLG trước.',
@@ -854,21 +1035,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final selectedProfiles = overrideProfiles ??
         profiles.where((profile) => profile.selected).toList();
     if (selectedProfiles.isEmpty) {
+      _cloudRunOverridesByProfileKey.clear();
+      _activeCloudCommandId = null;
       setState(
         () => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.',
       );
       _syncOverlayStatus();
       return;
     }
-    final supported = ProfileTaskPreset.allSupportedTasks.toSet();
+    final supported = {
+      ...ProfileTaskPreset.allSupportedTasks,
+      'Xử lý nội các',
+    };
 
-    // Resolve each profile's exact 3-tier preset (Account > Group > Default).
+    // Resolve each profile's exact preset (Cloud override > Account > Group > Default).
     final runPlan = <({AccountProfile profile, ResolvedProfilePreset resolved})>[];
     for (final profile in selectedProfiles) {
       final resolved = _resolveProfilePreset(profile);
       final pTasks = resolved.preset.enabledTasks;
       if (pTasks.isEmpty) continue;
       if (!supported.containsAll(pTasks)) {
+        _cloudRunOverridesByProfileKey.clear();
+        _activeCloudCommandId = null;
         setState(
           () => _autoMessage = 'Một số nhiệm vụ đã chọn chưa có luồng thực thi.',
         );
@@ -879,6 +1067,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (runPlan.isEmpty) {
+      _cloudRunOverridesByProfileKey.clear();
+      _activeCloudCommandId = null;
       setState(
         () => _autoMessage = 'Chọn ít nhất một hồ sơ và một nhiệm vụ.',
       );
@@ -897,6 +1087,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final savedSitInst = _sitInstitutesConfig;
     final savedNhatKy = _nhatKyConfig;
     final savedExt = scheduler.extendedConfig;
+    RunLogEntry? preRunTopLog;
+    var logsSnapshotCaptured = false;
     try {
       await checkScreenCapturePermission();
       if (needsScreenCapturePermission) {
@@ -914,6 +1106,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
       await scheduler.load();
+      preRunTopLog = scheduler.runLogs.isNotEmpty ? scheduler.runLogs.first : null;
+      logsSnapshotCaptured = true;
       final libraryPrefs =
           _attemptPreferences ?? await SharedPreferences.getInstance();
       if (gameEngine.cancelled) return;
@@ -939,7 +1133,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           profiles: [profile],
           tasks: orderedTasks,
           requestedLimits: preset.requestedLimits,
+          getLoginIssue: () => gameEngine.loginIssue,
         login: (profile) async {
+          gameEngine.loginIssue = null;
           lastProfile = profile.username;
           // Fast-path when user explicitly enabled "Chạy thẳng acc đang mở" for single-account run.
           if (_skipAccountSwitch && runPlan.length == 1) {
@@ -991,6 +1187,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   tapGameBack: gameEngine.tapGameBack,
                 ),
               'Hoàng cung' => gameEngine.collectImperialCourtReward(
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Xử lý nội các' => gameEngine.runCabinetAffairs(
                   tapGameBack: gameEngine.tapGameBack,
                 ),
               'Lưu đày' => gameEngine.collectExileReward(
@@ -1116,6 +1315,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'NV Ngày & Thành tựu' => gameEngine.runDailyQuestsAndAchievements(
                   tapGameBack: gameEngine.tapGameBack,
                 ),
+              'Tăng cấp môn khách' => gameEngine.runRetainerLevelUp(
+                  limit: 10,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
+              'Vượt ải' => gameEngine.runCampaignStages(
+                  limit: 16,
+                  tapGameBack: gameEngine.tapGameBack,
+                ),
               'Thưởng sự kiện' => gameEngine.runEventRewardsClaim(
                   tapGameBack: gameEngine.tapGameBack,
                 ),
@@ -1189,6 +1396,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } finally {
       gameEngine.stayInCity = false;
+      _cloudRunOverridesByProfileKey.clear();
       scheduler.prisonMode = savedPrisonMode;
       scheduler.sitPhuConfig = savedSitPhu;
       scheduler.sitInstitutesConfig = savedSitInst;
@@ -1196,20 +1404,43 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       scheduler.extendedConfig = savedExt;
       if (mounted) setState(() => _autoBusy = false);
       _syncOverlayStatus();
-      // Push newly recorded run logs to TLQLG Cloud Server if paired.
+      // Push ONLY newly generated run logs to TLQLG Cloud Server if paired.
       final bridge = _cloudBridge;
+      final cmdId = _activeCloudCommandId;
+      _activeCloudCommandId = null;
       if (bridge != null && bridge.isReady) {
-        final cmdId = _activeCloudCommandId;
-        _activeCloudCommandId = null;
-        for (final entry in scheduler.runLogs.take(selectedProfiles.length)) {
-          final k = '${entry.username.toLowerCase()}@${entry.server}';
+        final newlyGenerated = <RunLogEntry>[];
+        if (logsSnapshotCaptured) {
+          for (final entry in scheduler.runLogs) {
+            if (preRunTopLog != null &&
+                (identical(entry, preRunTopLog) ||
+                    (entry.timestampMs == preRunTopLog.timestampMs &&
+                        entry.username == preRunTopLog.username &&
+                        entry.server == preRunTopLog.server &&
+                        entry.status == preRunTopLog.status))) {
+              break;
+            }
+            newlyGenerated.add(entry);
+            if (newlyGenerated.length >= runPlan.length) break;
+          }
+        }
+        final toPush = newlyGenerated.reversed.toList();
+        for (var i = 0; i < toPush.length; i++) {
+          final entry = toPush[i];
+          final k = _cloudAccountKey(entry.username, entry.server);
+          final isLast = i == toPush.length - 1;
           try {
             await bridge.pushRunLog(
               entry,
               accountId: _cloudAccountIdsByKey[k],
-              commandId: cmdId,
+              commandId: isLast ? cmdId : null,
             );
-          } catch (_) {}
+          } catch (e) {
+            _cloudLastError = 'Đẩy log Cloud lỗi: $e';
+          }
+        }
+        if (toPush.isEmpty && cmdId != null && cmdId.isNotEmpty) {
+          await bridge.completeCommand(cmdId);
         }
       }
     }
@@ -2407,6 +2638,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       checkOverlay();
       checkScreenCapturePermission();
       checkSystemStatus();
+      final bridge = _cloudBridge;
+      if (bridge != null && bridge.isReady && bridge.config.autoConnect) {
+        unawaited(_cloudPollTick());
+      }
     }
   }
 
@@ -2967,6 +3202,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ],
                   ],
                 ),
+                if (_cloudLastError != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x22EF4444),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0x66EF4444)),
+                    ),
+                    child: Text(
+                      _cloudLastError!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFFCA5A5),
+                      ),
+                    ),
+                  ),
+                ],
                 if (_autoMessage != null) ...[
                   const SizedBox(height: 10),
                   Container(

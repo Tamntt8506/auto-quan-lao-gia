@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:auto_quan/account_profile.dart';
+import 'package:auto_quan/app_updater.dart';
 import 'package:auto_quan/auto_scheduler.dart';
 import 'package:auto_quan/cloud_transport.dart';
+import 'package:auto_quan/task_preset.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -316,5 +319,177 @@ void main() {
     } finally {
       await server.close(force: true);
     }
+  });
+
+  test('fetchSnapshot returns epoch-0 lastSeen when lastSeenMs == 0 so unlinked runners are offline', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'deviceId': '',
+        'name': 'Chưa có thiết bị Runner',
+        'status': 'Chưa ghép nối Cloud Phone',
+        'lastSeenMs': 0,
+        'progress': const <String>[],
+      }));
+      await req.response.close();
+    });
+    try {
+      final transport = HttpCloudTransport(
+        CloudConnectionConfig(
+          serverUrl: 'http://127.0.0.1:${server.port}',
+          runnerToken: 'tlqlg_run_test',
+        ),
+      );
+      final snap = await transport.fetchSnapshot();
+      expect(snap.lastSeen.millisecondsSinceEpoch, 0);
+    } finally {
+      await server.close(force: true);
+    }
+  });
+
+  test('pollCommands sends onlyStop=1 query param when busy and applyConfigToScheduler applies nhatKy + extendedConfig + runsPerDay up to 100', () async {
+    final seenUris = <String>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      seenUris.add('${req.method} ${req.uri}');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({'commands': const []}));
+      await req.response.close();
+    });
+    try {
+      final bridge = CloudRunnerBridge(
+        CloudConnectionConfig(
+          serverUrl: 'http://127.0.0.1:${server.port}',
+          runnerToken: 'tlqlg_run_test',
+        ),
+      );
+      await bridge.pollCommands();
+      await bridge.pollCommands(onlyStop: true);
+      expect(seenUris, [
+        'POST /api/runner/poll',
+        'POST /api/runner/poll?onlyStop=1',
+      ]);
+
+      final sched = AutoScheduler();
+      CloudRunnerBridge.applyConfigToScheduler({
+        'runsPerDay': 100,
+        'nhatKyHallLevel': 5,
+        'nhatKyHallOrder': 'strong_to_weak',
+        'nhatKyRetainerOrder': 'strong_to_weak',
+        'nhatKyDesignatedRetainer': 'Lữ Bố',
+        'lmBuildMode': 'item_400',
+        'lmBossMain': true,
+        'lmBossElite': true,
+        'lmQuickTutor': false,
+        'lmClaimRecharge': true,
+        'tranhDoatZones': [2, 4],
+        'bossRetainerLimit': 12,
+      }, sched);
+
+      expect(sched.globalRunsPerDay, 100);
+      expect(sched.nhatKyConfig.designatedHallLevel, 5);
+      expect(sched.nhatKyConfig.hallOrder, NhatKyOrder.strongToWeak);
+      expect(sched.nhatKyConfig.retainerOrder, NhatKyOrder.strongToWeak);
+      expect(sched.nhatKyConfig.designatedRetainer, 'Lữ Bố');
+      expect(sched.extendedConfig.alliance.buildMode, 'item_400');
+      expect(sched.extendedConfig.alliance.bossMain, isTrue);
+      expect(sched.extendedConfig.alliance.bossElite, isTrue);
+      expect(sched.extendedConfig.alliance.quickTutor, isFalse);
+      expect(sched.extendedConfig.alliance.claimRewards, isTrue);
+      expect(sched.extendedConfig.mineZones, [2, 4]);
+      expect(sched.extendedConfig.bossRetainerLimit, 12);
+    } finally {
+      await server.close(force: true);
+    }
+  });
+
+  test('applySyncBundleToLocal reconciles deleted accounts, cleared overrides, and defaultConfig tasks', () async {
+    await ProfileStorage.save(const [
+      AccountProfile(username: 'keep_me', server: 552, note: 'local note'),
+      AccountProfile(username: 'deleted_on_cloud', server: 552),
+    ]);
+    await TaskPresetStorage.saveAccountPresets({
+      'keep_me@552': const ProfileTaskPreset(tasks: {'Phủ trạch': true}),
+    });
+
+    final bundle = CloudSyncBundle(
+      accounts: const [
+        CloudSyncedAccount(
+          id: 'acc_keep',
+          profile: AccountProfile(username: 'keep_me', server: 552, group: 'Main'),
+          configSource: 'Mặc định',
+          config: {},
+          flutterTasks: ['Phủ trạch', 'Xử lý nội các'],
+        ),
+      ],
+      groups: const ['Main'],
+      defaultConfig: const {
+        'phuTrach': true,
+        'xuLyNoiCac': true,
+        'hoangCung': false,
+        'runsPerDay': 24,
+        'thaoPhatStages': 15,
+      },
+      groupPresets: const {},
+      accountPresets: const {},
+    );
+
+    final res = await CloudRunnerBridge.applySyncBundleToLocal(bundle);
+    expect(res.removed, 1);
+    expect(res.added, 0);
+    expect(res.profiles.length, 1);
+    expect(res.profiles.first.username, 'keep_me');
+    expect(res.profiles.first.note, 'local note');
+    expect(await TaskPresetStorage.loadAccountPresets(), isEmpty);
+
+    final prefs = await SharedPreferences.getInstance();
+    final savedTasks = Map<String, dynamic>.from(
+      jsonDecode(prefs.getString('selected_tasks_v1')!) as Map,
+    );
+    expect(savedTasks['Phủ trạch'], isTrue);
+    expect(savedTasks['Xử lý nội các'], isTrue);
+    expect(savedTasks['Hoàng cung'], isFalse);
+    expect(prefs.getInt('attempt_limit:Thảo phạt'), 15);
+  });
+
+  test('AppUpdater compares versionCode, falls back ABI URL, and computes standard SHA-256', () {
+    expect(
+      AppUpdater.isNewerVersion(
+        '1.0.106',
+        '1.0.106',
+        remoteVersionCode: 5063,
+        currentVersionCode: 5062,
+      ),
+      isTrue,
+    );
+    expect(
+      AppUpdater.isNewerVersion(
+        '1.0.106',
+        '1.0.106',
+        remoteVersionCode: 5062,
+        currentVersionCode: 5062,
+      ),
+      isFalse,
+    );
+    expect(
+      AppUpdater.isNewerVersion('1.0.106+5063', '1.0.106+5062'),
+      isTrue,
+    );
+
+    const release = AppUpdateRelease(
+      versionName: '1.0.106',
+      versionCode: 5063,
+      arm64Url: 'https://example.com/arm64.apk',
+      armv7Url: '',
+    );
+    expect(release.urlForAbi('armeabi-v7a'), 'https://example.com/arm64.apk');
+    expect(release.urlForAbi('arm64-v8a'), 'https://example.com/arm64.apk');
+
+    // NIST FIPS 180-4 SHA-256 test vector for "abc"
+    expect(
+      AppUpdater.sha256Hex(utf8.encode('abc')),
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
   });
 }

@@ -11,6 +11,7 @@ import 'auto_scheduler.dart';
 class ProfileTaskPreset {
   static const List<String> allSupportedTasks = [
     'Phủ trạch',
+    'Tăng cấp môn khách',
     'Hoàng cung',
     'Thư viện',
     'Lưu đày',
@@ -25,7 +26,9 @@ class ProfileTaskPreset {
     'Thảo phạt',
     'Thông thương',
     'Bảng xếp hạng',
+    'Xử lý nội các',
     'Ghép thư miễn phí',
+    'Vượt ải',
     'Liên minh',
     'Nha môn',
     'Diễn võ',
@@ -44,6 +47,7 @@ class ProfileTaskPreset {
       title: '1. Phủ Trạch & Sử Tiết Quan Phủ',
       items: [
         'Phủ trạch',
+        'Tăng cấp môn khách',
         'Hoàng cung',
         'Thư viện',
         'Lưu đày',
@@ -63,7 +67,9 @@ class ProfileTaskPreset {
         'Thảo phạt',
         'Thông thương',
         'Bảng xếp hạng',
+        'Xử lý nội các',
         'Ghép thư miễn phí',
+        'Vượt ải',
       ],
     ),
     (
@@ -165,6 +171,16 @@ class ProfileTaskPreset {
         'extendedConfig': extendedConfig.toJson(),
       };
 
+  /// Normalizes Alliance buildMode from local JSON or Cloud config so
+  /// Preset Editor DropdownButtonFormField never crashes on unknown values.
+  static String normalizeAllianceBuildMode(String? raw) {
+    final mode = (raw ?? 'off').trim().toLowerCase();
+    if (mode == 'item' || mode == 'item_400' || mode == 'item_1200') {
+      return 'item';
+    }
+    return 'off';
+  }
+
   factory ProfileTaskPreset.fromJson(Map<String, dynamic> json) {
     final rawTasks = json['tasks'] is Map
         ? Map<String, dynamic>.from(json['tasks'] as Map)
@@ -172,6 +188,16 @@ class ProfileTaskPreset {
     final tasksMap = <String, bool>{
       for (final t in allSupportedTasks) t: rawTasks[t] == true,
     };
+    final parsedExt = ExtendedTasksConfig.fromJson(
+      json['extendedConfig'] is Map
+          ? Map<String, dynamic>.from(json['extendedConfig'] as Map)
+          : null,
+    );
+    final normalizedExt = parsedExt.copyWith(
+      alliance: parsedExt.alliance.copyWith(
+        buildMode: normalizeAllianceBuildMode(parsedExt.alliance.buildMode),
+      ),
+    );
     return ProfileTaskPreset(
       tasks: tasksMap,
       runsPerDay: ((json['runsPerDay'] as num?)?.toInt() ?? 10).clamp(1, 96),
@@ -195,11 +221,7 @@ class ProfileTaskPreset {
             ? Map<String, dynamic>.from(json['nhatKyConfig'] as Map)
             : null,
       ),
-      extendedConfig: ExtendedTasksConfig.fromJson(
-        json['extendedConfig'] is Map
-            ? Map<String, dynamic>.from(json['extendedConfig'] as Map)
-            : null,
-      ),
+      extendedConfig: normalizedExt,
     );
   }
 
@@ -255,7 +277,7 @@ class ProfileTaskPreset {
       ),
       extendedConfig: ExtendedTasksConfig(
         alliance: AllianceTaskConfig(
-          buildMode: (cfg['lmBuildMode'] as String? ?? 'off').trim(),
+          buildMode: normalizeAllianceBuildMode(cfg['lmBuildMode'] as String?),
           bossMain: cfg['lmBossMain'] as bool? ?? false,
           bossElite: cfg['lmBossElite'] as bool? ?? false,
           quickTutor: cfg['lmQuickTutor'] as bool? ?? false,
@@ -802,7 +824,10 @@ Future<TaskPresetEditorResult?> showTaskPresetEditorDialog(
                                       )),
                                 ),
                                 DropdownButtonFormField<String>(
-                                  initialValue: extCfg.alliance.buildMode,
+                                  initialValue: ProfileTaskPreset
+                                      .normalizeAllianceBuildMode(
+                                    extCfg.alliance.buildMode,
+                                  ),
                                   isExpanded: true,
                                   decoration: const InputDecoration(
                                     labelText: 'Xây dựng Liên Minh (mặc định Tắt)',
