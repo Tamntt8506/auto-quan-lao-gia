@@ -2,6 +2,8 @@ services:
   - type: web
     name: tlqlg-cloud
     runtime: docker
+    plan: free
+    region: singapore
     branch: tlqlg-cloud-server
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
@@ -11,7 +13,3 @@ services:
         value: "8787"
       - key: TLQLG_DATA
         value: /app/data/tlqlg_cloud.json
-    disk:
-      name: tlqlg-cloud-data
-      mountPath: /app/data
-      sizeGB: 1

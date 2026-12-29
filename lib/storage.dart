@@ -25,11 +25,29 @@ class CloudStorage {
 
   Future<void> _saveQueue = Future<void>.value();
   int _saveSeq = 0;
+  Timer? _gistSyncTimer;
+  String? _pendingGistPayload;
 
-  CloudStorage(this.dataFilePath);
+  final String? gistId;
+  final String? githubToken;
+  static const String gistFileName = 'tlqlg_cloud.json';
+
+  CloudStorage(
+    this.dataFilePath, {
+    String? gistId,
+    String? githubToken,
+  })  : gistId = (gistId ?? Platform.environment['TLQLG_GIST_ID'])?.trim(),
+        githubToken =
+            (githubToken ?? Platform.environment['TLQLG_GITHUB_TOKEN'])?.trim();
+
+  bool get _hasGistSync =>
+      (gistId ?? '').isNotEmpty && (githubToken ?? '').isNotEmpty;
 
   Future<void> load() async {
     final file = File(dataFilePath);
+    if (!await file.exists() && _hasGistSync) {
+      await _pullFromGistIfAvailable(file);
+    }
     if (!await file.exists()) {
       await _ensureDefaultAdmin();
       await save();
@@ -117,6 +135,64 @@ class CloudStorage {
     usersById[admin.id] = admin;
   }
 
+  Future<void> restoreFromMap(
+    Map<String, dynamic> data, {
+    String? keepSessionToken,
+  }) async {
+    final preserved = keepSessionToken != null ? sessions[keepSessionToken] : null;
+    if (data['users'] is List && (data['users'] as List).isNotEmpty) {
+      usersById.clear();
+      for (final u in (data['users'] as List).whereType<Map>()) {
+        final user = CloudUser.fromJson(Map<String, dynamic>.from(u));
+        usersById[user.id] = user;
+      }
+    }
+    if (data['groups'] is List) {
+      groupsById.clear();
+      for (final g in (data['groups'] as List).whereType<Map>()) {
+        final grp = AccountGroup.fromJson(Map<String, dynamic>.from(g));
+        groupsById[grp.id] = grp;
+      }
+    }
+    if (data['accounts'] is List) {
+      accountsById.clear();
+      for (final a in (data['accounts'] as List).whereType<Map>()) {
+        final acc = GameAccount.fromJson(Map<String, dynamic>.from(a));
+        accountsById[acc.id] = acc;
+      }
+    }
+    if (data['runLogs'] is List) {
+      runLogs
+        ..clear()
+        ..addAll(
+          (data['runLogs'] as List)
+              .whereType<Map>()
+              .map((m) => CloudRunLog.fromJson(Map<String, dynamic>.from(m))),
+        );
+    }
+    if (data['seatSearches'] is List) {
+      seatSearches
+        ..clear()
+        ..addAll(
+          (data['seatSearches'] as List)
+              .whereType<Map>()
+              .map((m) => SeatSearchRecord.fromJson(Map<String, dynamic>.from(m))),
+        );
+    }
+    if (data['runners'] is List) {
+      runnersById.clear();
+      for (final r in (data['runners'] as List).whereType<Map>()) {
+        final dev = RunnerDevice.fromJson(Map<String, dynamic>.from(r));
+        runnersById[dev.id] = dev;
+      }
+    }
+    await _ensureDefaultAdmin();
+    if (keepSessionToken != null && preserved != null) {
+      sessions[keepSessionToken] = preserved;
+    }
+    await save();
+  }
+
   Future<void> save() {
     final next = _saveQueue.then((_) => _writeToDisk());
     _saveQueue = next.catchError((_) {});
@@ -152,6 +228,75 @@ class CloudStorage {
         } catch (_) {}
       }
       rethrow;
+    }
+    if (_hasGistSync) {
+      _scheduleGistPush(payload);
+    }
+  }
+
+  Future<void> _pullFromGistIfAvailable(File target) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('https://api.github.com/gists/$gistId'))
+          .timeout(const Duration(seconds: 15));
+      req.headers.set('Authorization', 'Bearer $githubToken');
+      req.headers.set('Accept', 'application/vnd.github+json');
+      req.headers.set('User-Agent', 'TLQLG-Cloud/1.0');
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 200) {
+        final json = jsonDecode(body) as Map<String, dynamic>;
+        final files = json['files'];
+        if (files is Map && files[gistFileName] is Map) {
+          final content = (files[gistFileName]['content'] as String?) ?? '';
+          if (content.trim().isNotEmpty) {
+            await target.parent.create(recursive: true);
+            await target.writeAsString(content, flush: true);
+          }
+        }
+      }
+    } catch (_) {
+      // Non-fatal: fall back to clean startup if Gist unreachable.
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  void _scheduleGistPush(String payload) {
+    _pendingGistPayload = payload;
+    _gistSyncTimer ??= Timer(const Duration(seconds: 15), () {
+      _gistSyncTimer = null;
+      final data = _pendingGistPayload;
+      _pendingGistPayload = null;
+      if (data != null) {
+        unawaited(_pushToGist(data));
+      }
+    });
+  }
+
+  Future<void> _pushToGist(String payload) async {
+    if (!_hasGistSync) return;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client
+          .patchUrl(Uri.parse('https://api.github.com/gists/$gistId'))
+          .timeout(const Duration(seconds: 15));
+      req.headers.set('Authorization', 'Bearer $githubToken');
+      req.headers.set('Accept', 'application/vnd.github+json');
+      req.headers.set('Content-Type', 'application/json; charset=utf-8');
+      req.headers.set('User-Agent', 'TLQLG-Cloud/1.0');
+      req.add(utf8.encode(jsonEncode({
+        'files': {
+          gistFileName: {'content': payload},
+        },
+      })));
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      await res.drain<void>();
+    } catch (_) {
+      // Non-fatal background sync.
+    } finally {
+      client.close(force: true);
     }
   }
 

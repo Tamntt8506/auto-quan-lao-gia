@@ -978,6 +978,28 @@ class TlqlgCloudServer {
           'error': 'Chỉ Quản trị viên mới được phép vào khu vực Quản trị!',
         });
       }
+      if (method == 'GET' && path == '/api/admin/backup') {
+        return _json(req.response, 200, {
+          'users': storage.usersById.values.map((u) => u.toJson(includeSecret: true)).toList(),
+          'groups': storage.groupsById.values.map((g) => g.toJson()).toList(),
+          'accounts': storage.accountsById.values.map((a) => a.toJson()).toList(),
+          'runLogs': storage.runLogs.map((l) => l.toJson()).toList(),
+          'seatSearches': storage.seatSearches.map((s) => s.toJson()).toList(),
+          'runners': storage.runnersById.values.map((r) => r.toJson(includeToken: true)).toList(),
+        });
+      }
+      if (method == 'POST' && path == '/api/admin/restore') {
+        final body = await _readJsonBody(req);
+        await storage.restoreFromMap(body, keepSessionToken: token);
+        return _json(req.response, 200, {
+          'ok': true,
+          'users': storage.usersById.length,
+          'groups': storage.groupsById.length,
+          'accounts': storage.accountsById.length,
+          'runners': storage.runnersById.length,
+          'runLogs': storage.runLogs.length,
+        });
+      }
       if (method == 'GET' && path == '/api/admin/users') {
         final list = storage.usersById.values.map((u) {
           final accCount = storage.accountsForUser(u.id).length;
