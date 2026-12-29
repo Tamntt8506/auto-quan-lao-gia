@@ -8,8 +8,17 @@ import 'models.dart';
 import 'scheduler_service.dart';
 import 'storage.dart';
 
+class _HttpBodyException implements Exception {
+  final int statusCode;
+  final String message;
+  const _HttpBodyException(this.statusCode, this.message);
+}
+
 /// Complete HTTP REST API + Web Dashboard server for TLQLG Cloud.
 class TlqlgCloudServer {
+  static const int maxJsonBodyBytes = 2 * 1024 * 1024; // 2 MB
+  static const int maxUploadBytes = 10 * 1024 * 1024; // 10 MB
+
   final CloudStorage storage;
   final CloudSchedulerService scheduler;
   final String webRoot;
@@ -50,6 +59,8 @@ class TlqlgCloudServer {
       } else {
         await _serveStatic(req, path);
       }
+    } on _HttpBodyException catch (e) {
+      await _json(req.response, e.statusCode, {'error': e.message});
     } catch (e) {
       await _json(req.response, HttpStatus.internalServerError, {
         'error': 'Lỗi máy chủ nội bộ: $e',
@@ -80,16 +91,48 @@ class TlqlgCloudServer {
   }
 
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest req) async {
-    final raw = await utf8.decoder.bind(req).join();
-    if (raw.trim().isEmpty) return <String, dynamic>{};
-    final decoded = jsonDecode(raw);
-    if (decoded is Map) return Map<String, dynamic>.from(decoded);
-    return <String, dynamic>{};
+    final builder = BytesBuilder(copy: false);
+    var total = 0;
+    await for (final chunk in req) {
+      total += chunk.length;
+      if (total > maxJsonBodyBytes) {
+        throw const _HttpBodyException(
+          HttpStatus.badRequest,
+          'Dữ liệu JSON vượt quá giới hạn cho phép (2 MB).',
+        );
+      }
+      builder.add(chunk);
+    }
+    try {
+      final raw = utf8.decode(builder.takeBytes(), allowMalformed: false).trim();
+      if (raw.isEmpty) return <String, dynamic>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      throw const _HttpBodyException(
+        HttpStatus.badRequest,
+        'Dữ liệu JSON phải là đối tượng (JSON object).',
+      );
+    } on _HttpBodyException {
+      rethrow;
+    } catch (_) {
+      throw const _HttpBodyException(
+        HttpStatus.badRequest,
+        'Dữ liệu JSON không hợp lệ.',
+      );
+    }
   }
 
   Future<Uint8List> _readRawBytes(HttpRequest req) async {
     final builder = BytesBuilder(copy: false);
+    var total = 0;
     await for (final chunk in req) {
+      total += chunk.length;
+      if (total > maxUploadBytes) {
+        throw const _HttpBodyException(
+          HttpStatus.badRequest,
+          'Tệp tải lên vượt quá giới hạn 10 MB.',
+        );
+      }
       builder.add(chunk);
     }
     return builder.toBytes();
@@ -237,8 +280,33 @@ class TlqlgCloudServer {
       }
       storage.usersById[user.id] =
           user.copyWith(passwordHash: CryptoUtil.hashPassword(newPw));
+      storage.revokeOtherSessions(user.id, token);
       await storage.save();
       return _json(req.response, 200, {'ok': true});
+    }
+
+    if (method == 'POST' && path == '/api/me/email') {
+      final body = await _readJsonBody(req);
+      final newEmail = (body['newEmail'] as String? ?? '').trim().toLowerCase();
+      final currentPw = body['currentPassword'] as String? ?? '';
+      final newName = (body['displayName'] as String? ?? '').trim();
+      if (newEmail.isEmpty || !newEmail.contains('@')) {
+        return _json(req.response, 400, {'error': 'Email mới không hợp lệ.'});
+      }
+      if (!CryptoUtil.verifyPassword(currentPw, user.passwordHash)) {
+        return _json(req.response, 400, {'error': 'Mật khẩu hiện tại không đúng.'});
+      }
+      final existing = storage.findUserByEmail(newEmail);
+      if (existing != null && existing.id != user.id) {
+        return _json(req.response, 409, {'error': 'Email này đã được sử dụng.'});
+      }
+      final updated = user.copyWith(
+        email: newEmail,
+        displayName: newName.isNotEmpty ? newName : user.displayName,
+      );
+      storage.usersById[user.id] = updated;
+      await storage.save();
+      return _json(req.response, 200, {'ok': true, 'user': updated.toJson()});
     }
 
     // 6. Default Task Config (Tier 3) & Bulk Apply
@@ -281,11 +349,18 @@ class TlqlgCloudServer {
     // 7. Account Groups (Tier 2 — "Chia nhóm acc ra chăm")
     if (method == 'GET' && path == '/api/groups') {
       final accs = storage.accountsForUser(user.id);
+      final runnersById = {
+        for (final r in storage.runnersForUser(user.id)) r.id: r,
+      };
       final groups = storage.groupsForUser(user.id).map((g) {
         final count = accs.where((a) => a.groupId == g.id).length;
         final enabledCount = accs.where((a) => a.groupId == g.id && a.enabled).length;
+        final assignedRunner = g.assignedRunnerId != null
+            ? runnersById[g.assignedRunnerId]
+            : null;
         return {
           ...g.toJson(),
+          'assignedRunnerName': assignedRunner?.name,
           'accountCount': count,
           'enabledCount': enabledCount,
         };
@@ -299,10 +374,17 @@ class TlqlgCloudServer {
       if (name.isEmpty) {
         return _json(req.response, 400, {'error': 'Tên nhóm không được để trống.'});
       }
+      final rawRunner = (body['assignedRunnerId'] as String?)?.trim();
+      final validRunnerId = (rawRunner != null &&
+              rawRunner.isNotEmpty &&
+              storage.runnersById[rawRunner]?.userId == user.id)
+          ? rawRunner
+          : null;
       final grp = AccountGroup(
         id: 'grp_${CryptoUtil.randomHex(8)}',
         userId: user.id,
         name: name,
+        assignedRunnerId: validRunnerId,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
       );
       storage.groupsById[grp.id] = grp;
@@ -320,11 +402,24 @@ class TlqlgCloudServer {
       }
       if (method == 'PATCH' && sub.isEmpty) {
         final body = await _readJsonBody(req);
-        final name = (body['name'] as String? ?? '').trim();
-        if (name.isEmpty) {
-          return _json(req.response, 400, {'error': 'Tên nhóm không hợp lệ.'});
+        var updated = grp;
+        if (body.containsKey('name')) {
+          final name = (body['name'] as String? ?? '').trim();
+          if (name.isEmpty) {
+            return _json(req.response, 400, {'error': 'Tên nhóm không hợp lệ.'});
+          }
+          updated = updated.copyWith(name: name);
         }
-        final updated = grp.copyWith(name: name);
+        if (body.containsKey('assignedRunnerId')) {
+          final rid = (body['assignedRunnerId'] as String?)?.trim();
+          if (rid == null || rid.isEmpty) {
+            updated = updated.copyWith(clearAssignedRunner: true);
+          } else if (storage.runnersById[rid]?.userId == user.id) {
+            updated = updated.copyWith(assignedRunnerId: rid);
+          } else {
+            return _json(req.response, 400, {'error': 'Máy Runner không hợp lệ.'});
+          }
+        }
         storage.groupsById[groupId] = updated;
         await storage.save();
         return _json(req.response, 200, {'group': updated.toJson()});
@@ -397,6 +492,9 @@ class TlqlgCloudServer {
     // 8. Game Accounts (CRUD + Bulk Import + Bulk Actions + 3-Tier Resolved View)
     if (method == 'GET' && path == '/api/accounts') {
       final groups = storage.groupMapForUser(user.id);
+      final runnersById = {
+        for (final r in storage.runnersForUser(user.id)) r.id: r,
+      };
       final accounts = storage.accountsForUser(user.id);
       final enriched = accounts.map((a) {
         final resolved = ConfigResolver.resolve(
@@ -404,9 +502,20 @@ class TlqlgCloudServer {
           groupsById: groups,
           globalDefault: user.defaultConfig,
         );
+        final binding = ConfigResolver.resolveAssignedRunner(
+          account: a,
+          groupsById: groups,
+        );
+        final boundRunner = binding.runnerId != null
+            ? runnersById[binding.runnerId]
+            : null;
         return {
           ...a.toJson(),
           'groupName': resolved.groupName,
+          'effectiveAssignedRunnerId': binding.runnerId,
+          'assignedRunnerSource': binding.source,
+          'assignedRunnerName': boundRunner?.name,
+          'assignedRunnerOnline': boundRunner?.isOnline() ?? false,
           'configSource': resolved.source,
           'configSourceLabel': resolved.sourceLabel,
           'effectiveConfig': resolved.config.toJson(),
@@ -431,12 +540,24 @@ class TlqlgCloudServer {
           (groupId != null && storage.groupsById[groupId]?.userId == user.id)
               ? groupId
               : null;
+      final runnerId = (body['assignedRunnerId'] as String?)?.trim();
+      final validRunnerId = (runnerId != null &&
+              runnerId.isNotEmpty &&
+              storage.runnersById[runnerId]?.userId == user.id)
+          ? runnerId
+          : null;
 
       final parsed = BulkAccountImporter.parseText(
         rawText,
         defaultServer: defaultServer,
       );
-      return _insertParsedAccounts(req.response, user, parsed, validGroupId);
+      return _insertParsedAccounts(
+        req.response,
+        user,
+        parsed,
+        validGroupId,
+        assignedRunnerId: validRunnerId,
+      );
     }
 
     if (method == 'POST' && path == '/api/accounts/import-xlsx') {
@@ -448,6 +569,12 @@ class TlqlgCloudServer {
           (groupId != null && storage.groupsById[groupId]?.userId == user.id)
               ? groupId
               : null;
+      final runnerId = req.uri.queryParameters['assignedRunnerId']?.trim();
+      final validRunnerId = (runnerId != null &&
+              runnerId.isNotEmpty &&
+              storage.runnersById[runnerId]?.userId == user.id)
+          ? runnerId
+          : null;
       final filename = (req.uri.queryParameters['filename'] ?? '').toLowerCase();
       final parsed = filename.endsWith('.csv') || filename.endsWith('.txt')
           ? BulkAccountImporter.parseText(
@@ -455,7 +582,13 @@ class TlqlgCloudServer {
               defaultServer: defaultServer,
             )
           : BulkAccountImporter.parseXlsx(bytes, defaultServer: defaultServer);
-      return _insertParsedAccounts(req.response, user, parsed, validGroupId);
+      return _insertParsedAccounts(
+        req.response,
+        user,
+        parsed,
+        validGroupId,
+        assignedRunnerId: validRunnerId,
+      );
     }
 
     if (method == 'POST' && path == '/api/accounts/bulk-action') {
@@ -505,6 +638,25 @@ class TlqlgCloudServer {
         await storage.save();
         return _json(req.response, 200, {'ok': true, 'affected': targets.length});
       }
+      if (action == 'assign_runner') {
+        final rid = ((body['assignedRunnerId'] ?? body['runnerId']) as String?)
+            ?.trim();
+        final valid = (rid != null &&
+                rid.isNotEmpty &&
+                storage.runnersById[rid]?.userId == user.id)
+            ? rid
+            : null;
+        if (rid != null && rid.isNotEmpty && valid == null) {
+          return _json(req.response, 400, {'error': 'Máy Runner không hợp lệ.'});
+        }
+        for (final a in targets) {
+          storage.accountsById[a.id] = valid == null
+              ? a.copyWith(clearAssignedRunner: true)
+              : a.copyWith(assignedRunnerId: valid);
+        }
+        await storage.save();
+        return _json(req.response, 200, {'ok': true, 'affected': targets.length});
+      }
       return _json(req.response, 400, {'error': 'Thao tác hàng loạt không hợp lệ.'});
     }
 
@@ -544,8 +696,25 @@ class TlqlgCloudServer {
             next = next.copyWith(groupId: gid);
           }
         }
+        if (body.containsKey('assignedRunnerId')) {
+          final rid = (body['assignedRunnerId'] as String?)?.trim();
+          if (rid == null || rid.isEmpty) {
+            next = next.copyWith(clearAssignedRunner: true);
+          } else if (storage.runnersById[rid]?.userId == user.id) {
+            next = next.copyWith(assignedRunnerId: rid);
+          } else {
+            return _json(req.response, 400, {'error': 'Máy Runner không hợp lệ.'});
+          }
+        }
+        if (body.containsKey('strictRunnerBinding')) {
+          next = next.copyWith(strictRunnerBinding: body['strictRunnerBinding'] == true);
+        }
         if (body['clearBlock'] == true) {
-          next = next.copyWith(clearBlockedUntil: true, status: 'idle');
+          next = next.copyWith(
+            clearBlockedUntil: true,
+            clearNextRunAt: true,
+            status: 'idle',
+          );
         }
         storage.accountsById[accId] = next;
         await storage.save();
@@ -615,8 +784,17 @@ class TlqlgCloudServer {
       if (query.isEmpty) {
         return _json(req.response, 400, {'error': 'Nhập tên nhân vật cần dò trong Kinh Thành.'});
       }
-      final baitId = body['baitAccountId'] as String?;
-      final bait = baitId != null ? storage.accountsById[baitId] : null;
+      final baitId = (body['baitAccountId'] as String?)?.trim();
+      GameAccount? bait;
+      if (baitId != null && baitId.isNotEmpty) {
+        final candidate = storage.accountsById[baitId];
+        if (candidate == null || candidate.userId != user.id) {
+          return _json(req.response, 403, {
+            'error': 'Tài khoản mồi không tồn tại hoặc không thuộc quyền sở hữu của bạn.',
+          });
+        }
+        bait = candidate;
+      }
       final runner = storage.pickRunnerForUser(
         user.id,
         preferredRunnerId: body['runnerId'] as String?,
@@ -685,6 +863,7 @@ class TlqlgCloudServer {
         'runners': list.map((r) => r.toJson(includeToken: true)).toList(),
         'commands': recentCmds,
         'lanUrls': lanUrls,
+        'wsScrcpyBaseUrl': (Platform.environment['TLQLG_WS_SCRCPY_URL'] ?? '').trim(),
       });
     }
 
@@ -692,12 +871,15 @@ class TlqlgCloudServer {
       final body = await _readJsonBody(req);
       final name = (body['name'] as String? ?? '').trim();
       final platform = (body['platform'] as String? ?? 'CloudPhone').trim();
+      final rawScrcpy = (body['wsScrcpyUrl'] as String?)?.trim();
       final dev = RunnerDevice(
         id: 'run_${CryptoUtil.randomHex(8)}',
         userId: user.id,
         name: name.isEmpty ? 'Cloud Phone #${storage.runnersForUser(user.id).length + 1}' : name,
         platform: platform.isEmpty ? 'CloudPhone' : platform,
         token: 'tlqlg_run_${CryptoUtil.randomHex(20)}',
+        wsScrcpyUrl:
+            (rawScrcpy != null && rawScrcpy.isNotEmpty) ? rawScrcpy : null,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
       );
       storage.runnersById[dev.id] = dev;
@@ -715,8 +897,43 @@ class TlqlgCloudServer {
       if (dev == null || dev.userId != user.id) {
         return _json(req.response, 404, {'error': 'Không tìm thấy thiết bị Runner.'});
       }
+      if (method == 'PATCH' && sub.isEmpty) {
+        final body = await _readJsonBody(req);
+        var updated = dev;
+        if (body.containsKey('name')) {
+          final n = (body['name'] as String? ?? '').trim();
+          if (n.isNotEmpty) updated = updated.copyWith(name: n);
+        }
+        if (body.containsKey('platform')) {
+          final p = (body['platform'] as String? ?? '').trim();
+          if (p.isNotEmpty) updated = updated.copyWith(platform: p);
+        }
+        if (body.containsKey('wsScrcpyUrl')) {
+          final s = (body['wsScrcpyUrl'] as String?)?.trim();
+          if (s == null || s.isEmpty) {
+            updated = updated.copyWith(clearWsScrcpyUrl: true);
+          } else {
+            updated = updated.copyWith(wsScrcpyUrl: s);
+          }
+        }
+        storage.runnersById[rid] = updated;
+        await storage.save();
+        return _json(req.response, 200, {
+          'runner': updated.toJson(includeToken: true),
+        });
+      }
       if (method == 'DELETE' && sub.isEmpty) {
         storage.runnersById.remove(rid);
+        for (final a in storage.accountsForUser(user.id)) {
+          if (a.assignedRunnerId == rid) {
+            storage.accountsById[a.id] = a.copyWith(clearAssignedRunner: true);
+          }
+        }
+        for (final g in storage.groupsForUser(user.id)) {
+          if (g.assignedRunnerId == rid) {
+            storage.groupsById[g.id] = g.copyWith(clearAssignedRunner: true);
+          }
+        }
         await storage.save();
         return _json(req.response, 200, {'ok': true});
       }
@@ -726,22 +943,31 @@ class TlqlgCloudServer {
         if (action.isEmpty) {
           return _json(req.response, 400, {'error': 'Thiếu lệnh action.'});
         }
+        final normalizedAction = action == 'pause' ? 'stop' : action;
         final cmd = storage.enqueueCommand(
           userId: user.id,
           runnerId: dev.id,
-          action: action,
+          action: normalizedAction,
           payload: body['payload'] is Map
               ? Map<String, dynamic>.from(body['payload'] as Map)
               : const {},
         );
+        if (normalizedAction == 'stop') {
+          scheduler.resetRunningAccountsForStop(
+            userId: user.id,
+            runnerId: dev.id,
+          );
+        }
         await storage.save();
         return _json(req.response, 201, {'command': cmd.toJson()});
       }
     }
 
-    // 12. Scheduler manual trigger (useful for verification & immediate cycle check)
+    // 12. Scheduler manual trigger (admin ticks all users; non-admin strictly scoped to own userId)
     if (method == 'POST' && path == '/api/scheduler/tick') {
-      final count = await scheduler.tick();
+      final count = await scheduler.tick(
+        onlyUserId: user.isAdmin ? null : user.id,
+      );
       return _json(req.response, 200, {'ok': true, 'dispatched': count});
     }
 
@@ -840,6 +1066,9 @@ class TlqlgCloudServer {
         lastSeenMs: now,
       );
       storage.runnersById[dev.id] = updated;
+      if (updated.activeAccount == null || updated.activeAccount!.trim().isEmpty) {
+        scheduler.recoverStaleState(nowMs: now, onlyUserId: owner.id);
+      }
       await storage.save();
       return _json(req.response, 200, {
         'ok': true,
@@ -848,14 +1077,25 @@ class TlqlgCloudServer {
       });
     }
 
-    if (req.method == 'POST' && path == '/api/runner/poll') {
+    if ((req.method == 'POST' && path == '/api/runner/poll') ||
+        ((req.method == 'GET' || req.method == 'POST') &&
+            path == '/api/runner/commands')) {
       // Refresh lastSeen on poll as well.
       storage.runnersById[dev.id] = dev.copyWith(lastSeenMs: now);
+      final onlyStopParam =
+          (req.uri.queryParameters['onlyStop'] ?? '').trim().toLowerCase();
+      final onlyStop = onlyStopParam == '1' || onlyStopParam == 'true';
       final pending = <Map<String, dynamic>>[];
       for (var i = 0; i < storage.commands.length; i++) {
         final cmd = storage.commands[i];
         if (cmd.runnerId == dev.id && cmd.status == 'queued') {
-          storage.commands[i] = cmd.copyWith(status: 'dispatched');
+          if (onlyStop && cmd.action != 'stop') {
+            continue;
+          }
+          storage.commands[i] = cmd.copyWith(
+            status: 'dispatched',
+            dispatchedAtMs: now,
+          );
           pending.add(storage.commands[i].toJson());
         }
       }
@@ -869,11 +1109,26 @@ class TlqlgCloudServer {
     if (req.method == 'GET' && path == '/api/runner/sync') {
       storage.runnersById[dev.id] = dev.copyWith(lastSeenMs: now);
       final groups = storage.groupMapForUser(owner.id);
-      final accounts = storage.accountsForUser(owner.id).map((a) {
+      final accounts = storage.accountsForUser(owner.id).where((a) {
+        final binding = ConfigResolver.resolveAssignedRunner(
+          account: a,
+          groupsById: groups,
+        );
+        if (binding.runnerId != null &&
+            binding.runnerId != dev.id &&
+            a.strictRunnerBinding) {
+          return false;
+        }
+        return true;
+      }).map((a) {
         final resolved = ConfigResolver.resolve(
           account: a,
           groupsById: groups,
           globalDefault: owner.defaultConfig,
+        );
+        final binding = ConfigResolver.resolveAssignedRunner(
+          account: a,
+          groupsById: groups,
         );
         return {
           'id': a.id,
@@ -884,6 +1139,8 @@ class TlqlgCloudServer {
           'groupName': resolved.groupName ?? '',
           'enabled': a.enabled,
           'pinned': a.pinned,
+          'assignedRunnerId': binding.runnerId,
+          'strictRunnerBinding': a.strictRunnerBinding,
           'configSource': resolved.sourceLabel,
           'config': resolved.config.toJson(),
           'flutterTasks': resolved.config.toFlutterTaskList(),
@@ -942,21 +1199,34 @@ class TlqlgCloudServer {
         );
         final today = ConfigResolver.logicalDayVn();
         final prevRuns = matched.lastRunDayVn == today ? matched.runsToday : 0;
-        final isDuplicate = status.toLowerCase().contains('trùng') ||
+        final statusLower = status.toLowerCase();
+        final isDuplicate = statusLower.contains('trùng') ||
             steps.any((s) => s.outcome == 'duplicateLogin');
-        final hasError = status.toLowerCase().contains('lỗi') ||
-            steps.any((s) => s.outcome == 'error');
+        final isLoginError = statusLower.contains('lỗi đăng nhập');
+        final isPriorityBossRun =
+            (body['priorityBoss'] as String? ?? '').trim().isNotEmpty;
+        final hasError = !isDuplicate &&
+            (statusLower.contains('lỗi') ||
+                steps.any(
+                  (s) => s.outcome == 'error' || s.outcome == 'uncertain',
+                ));
         final waitDur = ConfigResolver.conflictWaitDuration(resolved.config);
+        final blockedUntil = isDuplicate ? now + waitDur.inMilliseconds : null;
+        final shouldIncrementRuns = !isDuplicate && !isLoginError;
 
         storage.accountsById[matched.id] = matched.copyWith(
           status: isDuplicate ? 'waiting' : (hasError ? 'error' : 'idle'),
           lastError: hasError ? status : null,
           clearLastError: !hasError,
-          runsToday: prevRuns + 1,
+          runsToday: shouldIncrementRuns ? prevRuns + 1 : prevRuns,
           lastRunDayVn: today,
           lastRunAtMs: now,
-          nextRunAtMs: ConfigResolver.computeNextRunMs(resolved.config, now),
-          blockedUntilMs: isDuplicate ? now + waitDur.inMilliseconds : null,
+          nextRunAtMs: isDuplicate
+              ? blockedUntil
+              : (isPriorityBossRun
+                  ? matched.nextRunAtMs
+                  : ConfigResolver.computeNextRunMs(resolved.config, now)),
+          blockedUntilMs: blockedUntil,
           clearBlockedUntil: !isDuplicate,
         );
       }
@@ -1025,20 +1295,104 @@ class TlqlgCloudServer {
     }
 
     if (req.method == 'GET' && path == '/api/remote/snapshot') {
+      final allRunners = storage.runnersForUser(user.id);
       final target = dev ?? storage.pickRunnerForUser(user.id);
+      final allAccs = storage.accountsForUser(user.id);
+      final allGroups = storage.groupsForUser(user.id);
+      final groupsById = {for (final g in allGroups) g.id: g};
+      final runnersById = {for (final r in allRunners) r.id: r};
+
+      final runnersJson = allRunners
+          .map((r) => {
+                'id': r.id,
+                'name': r.name,
+                'platform': r.platform,
+                'online': r.isOnline(),
+                'status': r.isOnline() ? r.status : 'Ngoại tuyến',
+                'activeAccount': r.activeAccount,
+                'activeTask': r.activeTask,
+                'accessibilityEnabled': r.accessibilityEnabled,
+                'lastSeenMs': r.lastSeenMs,
+                'wsScrcpyUrl': r.wsScrcpyUrl,
+                'progressLines': r.progressLines,
+              })
+          .toList();
+
+      final accountsJson = allAccs.map((a) {
+        final grp = a.groupId != null ? groupsById[a.groupId] : null;
+        final resolved = ConfigResolver.resolve(
+          account: a,
+          groupsById: groupsById,
+          globalDefault: user.defaultConfig,
+        );
+        final binding = ConfigResolver.resolveAssignedRunner(
+          account: a,
+          groupsById: groupsById,
+        );
+        final effectiveRunnerId = binding.runnerId;
+        final assignedRunner =
+            effectiveRunnerId != null ? runnersById[effectiveRunnerId] : null;
+        return {
+          'id': a.id,
+          'username': a.username,
+          'server': a.server,
+          'character': a.character,
+          'groupId': a.groupId,
+          'groupName': grp?.name ?? '',
+          'assignedRunnerId': effectiveRunnerId,
+          'ownAssignedRunnerId': a.assignedRunnerId,
+          'assignedRunnerSource': binding.source,
+          'assignedRunnerName': assignedRunner?.name ?? '',
+          'enabled': a.enabled,
+          'pinned': a.pinned,
+          'runsToday': a.runsToday,
+          'runsPerDay': resolved.config.runsPerDay,
+          'configSource': resolved.sourceLabel,
+          'lastRunStatus': a.status,
+          'lastRunAtMs': a.lastRunAtMs,
+        };
+      }).toList();
+
+      final groupsJson = allGroups.map((g) {
+        final count = allAccs.where((a) => a.groupId == g.id).length;
+        final enabledCount =
+            allAccs.where((a) => a.groupId == g.id && a.enabled).length;
+        return {
+          'id': g.id,
+          'name': g.name,
+          'assignedRunnerId': g.assignedRunnerId,
+          'accountCount': count,
+          'enabledCount': enabledCount,
+        };
+      }).toList();
+
+      final recentLogs = storage.logsForUser(user.id, limit: 15).map((l) {
+        return '${l.username} (S${l.server}): ${l.status}';
+      }).toList();
+
+      final kpi = {
+        'totalAccounts': allAccs.length,
+        'enabledAccounts': allAccs.where((a) => a.enabled).length,
+        'onlineRunners': allRunners.where((r) => r.isOnline()).length,
+        'totalRunners': allRunners.length,
+        'maxAccounts': user.maxAccounts,
+      };
+
       if (target == null) {
         return _json(req.response, 200, {
           'deviceId': '',
           'name': 'Chưa có thiết bị Runner',
           'status': 'Chưa ghép nối Cloud Phone',
           'lastSeenMs': 0,
-          'progress': <String>[],
+          'progress': recentLogs,
+          'runners': runnersJson,
+          'accounts': accountsJson,
+          'groups': groupsJson,
+          'kpi': kpi,
         });
       }
-      final recentLogs = storage.logsForUser(user.id, limit: 8).map((l) {
-        return '${l.username} (S${l.server}): ${l.status}';
-      }).toList();
-      final lines = target.progressLines.isNotEmpty ? target.progressLines : recentLogs;
+      final lines =
+          target.progressLines.isNotEmpty ? target.progressLines : recentLogs;
       return _json(req.response, 200, {
         'deviceId': target.id,
         'name': target.name,
@@ -1049,13 +1403,164 @@ class TlqlgCloudServer {
             : 'Ngoại tuyến',
         'lastSeenMs': target.lastSeenMs,
         'progress': lines,
+        'runners': runnersJson,
+        'accounts': accountsJson,
+        'groups': groupsJson,
+        'kpi': kpi,
       });
+    }
+
+    if (req.method == 'POST' && path == '/api/remote/accounts') {
+      final body = await _readJsonBody(req);
+      final username = (body['username'] as String? ?? '').trim();
+      final server = body['server'] is num
+          ? (body['server'] as num).toInt()
+          : int.tryParse('${body['server'] ?? ''}') ?? 1;
+      final character = (body['character'] as String? ?? '').trim();
+      var groupId = (body['groupId'] as String?)?.trim();
+      final groupName = (body['groupName'] as String? ?? '').trim();
+      final rawRunner = (body['assignedRunnerId'] as String?)?.trim();
+      if (username.isEmpty) {
+        return _json(req.response, 400, {'error': 'Tên tài khoản không được để trống.'});
+      }
+      if ((groupId == null || groupId.isEmpty) && groupName.isNotEmpty) {
+        final existingGrp = storage
+            .groupsForUser(user.id)
+            .where((g) => g.name.toLowerCase() == groupName.toLowerCase())
+            .firstOrNull;
+        if (existingGrp != null) {
+          groupId = existingGrp.id;
+        } else {
+          final created = AccountGroup(
+            id: 'grp_${CryptoUtil.randomHex(8)}',
+            userId: user.id,
+            name: groupName,
+            createdAtMs: DateTime.now().millisecondsSinceEpoch,
+          );
+          storage.groupsById[created.id] = created;
+          groupId = created.id;
+        }
+      }
+      final validRunnerId = (rawRunner != null &&
+              rawRunner.isNotEmpty &&
+              storage.runnersById[rawRunner]?.userId == user.id)
+          ? rawRunner
+          : null;
+      return _insertParsedAccounts(
+        req.response,
+        user,
+        [
+          ParsedAccountRow(
+            username: username,
+            server: server > 0 ? server : 1,
+            character: character,
+            displayName: character.isNotEmpty ? character : username,
+          ),
+        ],
+        (groupId != null && groupId.isNotEmpty) ? groupId : null,
+        assignedRunnerId: validRunnerId,
+      );
+    }
+
+    final remoteAccMatch = RegExp(r'^/api/remote/accounts/([^/]+)$').firstMatch(path);
+    if (remoteAccMatch != null) {
+      final accId = remoteAccMatch.group(1)!;
+      final acc = storage.accountsById[accId];
+      if (acc == null || acc.userId != user.id) {
+        return _json(req.response, 404, {'error': 'Không tìm thấy tài khoản.'});
+      }
+      if (req.method == 'PATCH') {
+        final body = await _readJsonBody(req);
+        final clearRunner = body.containsKey('assignedRunnerId') &&
+            (body['assignedRunnerId'] == null ||
+                (body['assignedRunnerId'] as String).trim().isEmpty);
+        final rawRunner = (body['assignedRunnerId'] as String?)?.trim();
+        final validRunnerId = (rawRunner != null &&
+                rawRunner.isNotEmpty &&
+                storage.runnersById[rawRunner]?.userId == user.id)
+            ? rawRunner
+            : null;
+        storage.accountsById[accId] = acc.copyWith(
+          enabled: body['enabled'] is bool ? body['enabled'] as bool : null,
+          assignedRunnerId: validRunnerId,
+          clearAssignedRunner: clearRunner,
+        );
+        await storage.save();
+        return _json(req.response, 200, {
+          'ok': true,
+          'account': storage.accountsById[accId]!.toJson(),
+        });
+      }
+      if (req.method == 'DELETE') {
+        storage.accountsById.remove(accId);
+        await storage.save();
+        return _json(req.response, 200, {'ok': true});
+      }
     }
 
     if (req.method == 'POST' && path == '/api/remote/command') {
       final body = await _readJsonBody(req);
       final deviceId = (body['deviceId'] as String? ?? '').trim();
       final action = (body['action'] as String? ?? '').trim();
+      final accountId = (body['accountId'] as String? ?? '').trim();
+
+      if (action == 'run_account' && accountId.isNotEmpty) {
+        final acc = storage.accountsById[accountId];
+        if (acc == null || acc.userId != user.id) {
+          return _json(req.response, 404, {'error': 'Không tìm thấy tài khoản để chạy.'});
+        }
+        final groups = storage.groupMapForUser(user.id);
+        final binding = ConfigResolver.resolveAssignedRunner(
+          account: acc,
+          groupsById: groups,
+        );
+        final preferredRunner = (deviceId.isNotEmpty &&
+                deviceId != 'all' &&
+                storage.runnersById[deviceId]?.userId == user.id)
+            ? deviceId
+            : binding.runnerId;
+        return _dispatchAccountsRun(
+          req.response,
+          user,
+          [acc],
+          runnerId: preferredRunner,
+          trigger: 'remote_app',
+        );
+      }
+
+      if (deviceId == 'all') {
+        final allRunners = storage.runnersForUser(user.id);
+        if (allRunners.isEmpty) {
+          return _json(req.response, 404, {'error': 'Chưa có thiết bị Runner khả dụng.'});
+        }
+        if (action == 'start') {
+          final enabledAccs =
+              storage.accountsForUser(user.id).where((a) => a.enabled).toList();
+          return _dispatchAccountsRun(
+            req.response,
+            user,
+            enabledAccs,
+            trigger: 'remote_app',
+          );
+        }
+        final normalizedAction = action == 'pause' ? 'stop' : action;
+        final cmds = <Map<String, dynamic>>[];
+        for (final r in allRunners) {
+          final cmd = storage.enqueueCommand(
+            userId: user.id,
+            runnerId: r.id,
+            action: normalizedAction,
+            payload: const {'trigger': 'remote_app'},
+          );
+          cmds.add(cmd.toJson());
+        }
+        if (normalizedAction == 'stop') {
+          scheduler.resetRunningAccountsForStop(userId: user.id);
+        }
+        await storage.save();
+        return _json(req.response, 200, {'ok': true, 'commands': cmds});
+      }
+
       final target = (deviceId.isNotEmpty && storage.runnersById[deviceId]?.userId == user.id)
           ? storage.runnersById[deviceId]
           : (dev ?? storage.pickRunnerForUser(user.id));
@@ -1064,8 +1569,20 @@ class TlqlgCloudServer {
       }
 
       if (action == 'start') {
-        final enabledAccs =
-            storage.accountsForUser(user.id).where((a) => a.enabled).toList();
+        final groups = storage.groupMapForUser(user.id);
+        final enabledAccs = storage.accountsForUser(user.id).where((a) {
+          if (!a.enabled) return false;
+          final binding = ConfigResolver.resolveAssignedRunner(
+            account: a,
+            groupsById: groups,
+          );
+          if (binding.runnerId != null &&
+              binding.runnerId != target.id &&
+              a.strictRunnerBinding) {
+            return false;
+          }
+          return true;
+        }).toList();
         return _dispatchAccountsRun(
           req.response,
           user,
@@ -1074,12 +1591,19 @@ class TlqlgCloudServer {
           trigger: 'remote_app',
         );
       }
+      final normalizedAction = action == 'pause' ? 'stop' : action;
       final cmd = storage.enqueueCommand(
         userId: user.id,
         runnerId: target.id,
-        action: action == 'pause' ? 'stop' : action,
+        action: normalizedAction,
         payload: const {'trigger': 'remote_app'},
       );
+      if (normalizedAction == 'stop') {
+        scheduler.resetRunningAccountsForStop(
+          userId: user.id,
+          runnerId: target.id,
+        );
+      }
       await storage.save();
       return _json(req.response, 200, {'ok': true, 'command': cmd.toJson()});
     }
@@ -1091,8 +1615,9 @@ class TlqlgCloudServer {
     HttpResponse res,
     CloudUser user,
     List<ParsedAccountRow> parsed,
-    String? groupId,
-  ) async {
+    String? groupId, {
+    String? assignedRunnerId,
+  }) async {
     final existing = storage.accountsForUser(user.id);
     final remainingQuota = user.maxAccounts - existing.length;
     var added = 0;
@@ -1122,6 +1647,7 @@ class TlqlgCloudServer {
         character: row.character,
         displayName: row.displayName,
         groupId: groupId,
+        assignedRunnerId: assignedRunnerId,
         enabled: true,
         status: 'idle',
         lastRunDayVn: today,
@@ -1160,6 +1686,7 @@ class TlqlgCloudServer {
         ? allRunners.where((r) => r.id == runnerId).toList()
         : const <RunnerDevice>[];
     final onlineRunners = allRunners.where((r) => r.isOnline()).toList();
+    final onlineRunnerIds = {for (final r in onlineRunners) r.id};
     final targetRunners = preferred.isNotEmpty
         ? preferred
         : (onlineRunners.isNotEmpty ? onlineRunners : [allRunners.first]);
@@ -1169,18 +1696,45 @@ class TlqlgCloudServer {
     final buckets = <String, List<Map<String, dynamic>>>{
       for (final r in targetRunners) r.id: <Map<String, dynamic>>[],
     };
+    var queuedCount = 0;
+    var skippedOfflineRunner = 0;
+    var autoIdx = 0;
 
-    for (var i = 0; i < targets.length; i++) {
-      final acc = targets[i];
+    for (final acc in targets) {
       final resolved = ConfigResolver.resolve(
         account: acc,
         groupsById: groups,
         globalDefault: user.defaultConfig,
       );
-      final targetRunnerId =
-          (acc.assignedRunnerId != null && buckets.containsKey(acc.assignedRunnerId))
-              ? acc.assignedRunnerId!
-              : targetRunners[i % targetRunners.length].id;
+      final binding = ConfigResolver.resolveAssignedRunner(
+        account: acc,
+        groupsById: groups,
+      );
+      final assigned = binding.runnerId;
+      String? targetRunnerId;
+      if (assigned != null) {
+        if (acc.strictRunnerBinding) {
+          // Strict runner binding: NEVER fall back to an offline runner or a different container.
+          if (buckets.containsKey(assigned) && onlineRunnerIds.contains(assigned)) {
+            targetRunnerId = assigned;
+          } else {
+            skippedOfflineRunner++;
+            continue;
+          }
+        } else if (buckets.containsKey(assigned) && onlineRunnerIds.contains(assigned)) {
+          targetRunnerId = assigned;
+        }
+      }
+      if (targetRunnerId == null) {
+        final onlineTargets =
+            targetRunners.where((r) => onlineRunnerIds.contains(r.id)).toList();
+        if (onlineTargets.isNotEmpty) {
+          targetRunnerId = onlineTargets[autoIdx++ % onlineTargets.length].id;
+        } else {
+          targetRunnerId = targetRunners[autoIdx++ % targetRunners.length].id;
+        }
+      }
+
       buckets[targetRunnerId]!.add({
         'accountId': acc.id,
         'username': acc.username,
@@ -1194,6 +1748,15 @@ class TlqlgCloudServer {
         status: 'running',
         nextRunAtMs: ConfigResolver.computeNextRunMs(resolved.config, now),
       );
+      queuedCount++;
+    }
+
+    if (queuedCount == 0 && skippedOfflineRunner > 0) {
+      return _json(res, 409, {
+        'error':
+            'Máy Runner phụ trách của các tài khoản này đang ngoại tuyến (strictRunnerBinding). Hãy bật lại đúng máy Runner hoặc chuyển sang chế độ Tự động.',
+        'skippedOfflineRunner': skippedOfflineRunner,
+      });
     }
 
     final commandIds = <String>[];
@@ -1217,7 +1780,8 @@ class TlqlgCloudServer {
         .join(', ');
     return _json(res, 200, {
       'ok': true,
-      'queuedAccounts': targets.length,
+      'queuedAccounts': queuedCount,
+      'skippedOfflineRunner': skippedOfflineRunner,
       'runnersUsed': commandIds.length,
       'runnerName': runnerNames,
       'runnerOnline': onlineRunners.isNotEmpty,

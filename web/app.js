@@ -22,6 +22,16 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function hasOpenModal() {
+    return document.querySelector('.modal-backdrop:not(.hidden)') !== null;
+  }
+
+  function hasFocusedInput(container) {
+    const active = document.activeElement;
+    if (!container || !active || !container.contains(active)) return false;
+    return active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA';
+  }
+
   function toast(msg, type = 'ok') {
     const root = $('toast-root');
     const el = document.createElement('div');
@@ -160,6 +170,14 @@
     rb.textContent = u.role === 'admin' ? `Admin (${u.maxAccounts} acc)` : `Thành viên (${u.maxAccounts} acc)`;
     rb.className = `badge ${u.role === 'admin' ? 'badge-amber' : 'badge-indigo'}`;
 
+    const adminNav = document.querySelector('#main-nav [data-tab="admin"]');
+    if (adminNav) {
+      adminNav.classList.toggle('hidden', u.role !== 'admin');
+    }
+    if (u.role !== 'admin' && state.activeTab === 'admin') {
+      switchTab('accounts');
+    }
+
     const rpd = u.defaultConfig?.runsPerDay || 10;
     const hrs = (24 / rpd).toFixed(1).replace(/\.0$/, '');
     $('hdr-cycle-info').textContent = `Chu kỳ mặc định: ${rpd} lần/ngày (${hrs}h/lần)`;
@@ -185,7 +203,8 @@
     $('kpi-errors').textContent = `${kpi.errors}`;
   }
 
-  async function refreshAll() {
+  async function refreshAll(opts = {}) {
+    const isAuto = Boolean(opts && opts.isAuto);
     const [me, grpRes, accRes, runRes, logRes, ktRes] = await Promise.all([
       api('/api/me'),
       api('/api/groups'),
@@ -200,15 +219,45 @@
     state.runners = runRes.runners || [];
     state.commands = runRes.commands || [];
     state.lanUrls = runRes.lanUrls || [];
+    state.wsScrcpyBaseUrl = runRes.wsScrcpyBaseUrl || '';
     state.logs = logRes.logs || [];
     state.ktHistory = ktRes.history || [];
 
     renderHeader(me);
-    renderGroups();
-    renderAccounts();
-    renderKinhThanh();
+    renderRunnerSelectOptions();
+    renderGroups(isAuto);
+    renderAccounts(isAuto);
+    renderKinhThanh(isAuto);
     renderLogs();
-    renderRunners();
+    renderRunners(isAuto);
+  }
+
+  function buildRunnerOptionsHtml(autoLabel = 'Tự động (chia đều online)', selectedId = '') {
+    const opts = [`<option value="" ${!selectedId ? 'selected' : ''}>${esc(autoLabel)}</option>`];
+    for (const r of state.runners) {
+      const icon = r.online ? '🟢' : '⚫';
+      const label = `${icon} ${r.name} (${r.id})`;
+      opts.push(`<option value="${esc(r.id)}" ${selectedId === r.id ? 'selected' : ''}>${esc(label)}</option>`);
+    }
+    return opts.join('');
+  }
+
+  function renderRunnerSelectOptions() {
+    const addSel = $('add-target-runner');
+    if (addSel && document.activeElement !== addSel) {
+      const prev = addSel.value;
+      addSel.innerHTML = buildRunnerOptionsHtml('Tự động (theo nhóm / chia đều)', prev);
+    }
+    const bulkSel = $('bulk-assign-runner');
+    if (bulkSel && document.activeElement !== bulkSel) {
+      const prev = bulkSel.value;
+      bulkSel.innerHTML = buildRunnerOptionsHtml('Tự động (bỏ gán cố định)', prev);
+    }
+    const cfgSel = $('cfg-account-runner-select');
+    if (cfgSel && document.activeElement !== cfgSel) {
+      const prev = cfgSel.value;
+      cfgSel.innerHTML = buildRunnerOptionsHtml('Tự động (theo nhóm / chia đều)', prev);
+    }
   }
 
   // Navigation
@@ -233,7 +282,7 @@
   $('hdr-runner-pill').addEventListener('click', () => switchTab('runners'));
 
   // ================= TAB 1: GROUPS & ACCOUNTS =================
-  function renderGroups() {
+  function renderGroups(isAuto = false) {
     const bar = $('group-tabs-bar');
     const ungroupedCount = state.accounts.filter(a => !a.groupId).length;
     const html = [
@@ -275,16 +324,18 @@
     const activeGrp = state.groups.find(g => g.id === state.activeGroupId);
     if (!activeGrp) {
       actionBar.classList.add('hidden');
-    } else {
+    } else if (!(isAuto && hasFocusedInput(actionBar))) {
       actionBar.classList.remove('hidden');
       const rpd = activeGrp.customConfig?.runsPerDay || state.user.defaultConfig?.runsPerDay || 10;
       actionBar.innerHTML = `
         <div>
           <strong>📁 Nhóm: ${esc(activeGrp.name)}</strong> (${activeGrp.accountCount} acc)
           · ${activeGrp.hasCustomConfig ? '<span class="badge badge-emerald">Cấu hình riêng</span>' : '<span class="badge badge-muted">Theo mặc định</span>'}
+          · ${activeGrp.assignedRunnerName ? `<span class="badge badge-indigo">📱 ${esc(activeGrp.assignedRunnerName)}</span>` : '<span class="badge badge-muted">Runner: Tự động</span>'}
           · <span class="muted">${rpd} lượt/ngày</span>
         </div>
         <div class="row-actions">
+          <select class="input-dark sm" id="grp-runner-select" title="Máy Runner phụ trách cho cả nhóm">${buildRunnerOptionsHtml('Runner nhóm: Tự động', activeGrp.assignedRunnerId || '')}</select>
           <button type="button" class="btn btn-primary sm" id="grp-btn-cfg">⚙ Cài nhiệm vụ nhóm này</button>
           <button type="button" class="btn btn-emerald sm" id="grp-btn-run">▶ Chạy hết nhóm</button>
           <button type="button" class="btn btn-ghost sm" id="grp-btn-on">Bật nhóm</button>
@@ -293,6 +344,17 @@
           <button type="button" class="btn btn-danger sm" id="grp-btn-del">🗑 Xóa nhóm</button>
         </div>
       `;
+      $('grp-runner-select').onchange = async (e) => {
+        try {
+          const rid = e.target.value;
+          await api(`/api/groups/${activeGrp.id}`, {
+            method: 'PATCH',
+            json: { assignedRunnerId: rid },
+          });
+          toast(rid ? `Đã gán máy Runner cho nhóm "${activeGrp.name}"` : `Nhóm "${activeGrp.name}" chuyển về Runner tự động`);
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      };
       $('grp-btn-cfg').onclick = () => openTaskConfigModal({
         mode: 'group',
         id: activeGrp.id,
@@ -311,37 +373,49 @@
         } catch (err) { toast(err.message, 'err'); }
       };
       $('grp-btn-on').onclick = async () => {
-        await api(`/api/groups/${activeGrp.id}/toggle`, { method: 'POST', json: { enabled: true } });
-        toast(`Đã bật toàn bộ nhóm "${activeGrp.name}"`);
-        await refreshAll();
+        try {
+          await api(`/api/groups/${activeGrp.id}/toggle`, { method: 'POST', json: { enabled: true } });
+          toast(`Đã bật toàn bộ nhóm "${activeGrp.name}"`);
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
       $('grp-btn-off').onclick = async () => {
-        await api(`/api/groups/${activeGrp.id}/toggle`, { method: 'POST', json: { enabled: false } });
-        toast(`Đã tắt toàn bộ nhóm "${activeGrp.name}"`);
-        await refreshAll();
+        try {
+          await api(`/api/groups/${activeGrp.id}/toggle`, { method: 'POST', json: { enabled: false } });
+          toast(`Đã tắt toàn bộ nhóm "${activeGrp.name}"`);
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
       $('grp-btn-rename').onclick = async () => {
         const next = prompt('Tên nhóm mới:', activeGrp.name);
         if (!next || !next.trim()) return;
-        await api(`/api/groups/${activeGrp.id}`, { method: 'PATCH', json: { name: next.trim() } });
-        toast('Đã đổi tên nhóm');
-        await refreshAll();
+        try {
+          await api(`/api/groups/${activeGrp.id}`, { method: 'PATCH', json: { name: next.trim() } });
+          toast('Đã đổi tên nhóm');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
       $('grp-btn-del').onclick = async () => {
         if (!confirm(`Xóa nhóm "${activeGrp.name}"? Các acc trong nhóm sẽ chuyển về Chưa phân nhóm.`)) return;
-        await api(`/api/groups/${activeGrp.id}`, { method: 'DELETE' });
-        state.activeGroupId = '__all__';
-        toast('Đã xóa nhóm');
-        await refreshAll();
+        try {
+          await api(`/api/groups/${activeGrp.id}`, { method: 'DELETE' });
+          state.activeGroupId = '__all__';
+          toast('Đã xóa nhóm');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
     }
 
-    // Update group dropdowns
+    // Update group dropdowns while preserving current selections and active focus
     const grpOpts = `<option value="">Chưa phân nhóm</option>` +
       state.groups.map(g => `<option value="${esc(g.id)}">📁 ${esc(g.name)}</option>`).join('');
-    $('add-target-group').innerHTML = grpOpts;
-    $('bulk-move-group').innerHTML = grpOpts;
-    $('cfg-account-group-select').innerHTML = grpOpts;
+    for (const selId of ['add-target-group', 'bulk-move-group', 'cfg-account-group-select']) {
+      const sel = $(selId);
+      if (!sel || document.activeElement === sel) continue;
+      const prev = sel.value;
+      sel.innerHTML = grpOpts;
+      if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    }
   }
 
   function filteredAccounts() {
@@ -370,13 +444,14 @@
     return list;
   }
 
-  function renderAccounts() {
-    const list = filteredAccounts();
+  function renderAccounts(isAuto = false) {
     const tbody = $('accounts-tbody');
+    if (isAuto && hasFocusedInput(tbody)) return;
+    const list = filteredAccounts();
     updateSelectedBulkBar();
 
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">Chưa có tài khoản nào trong bộ lọc này. Bấm <strong>+ Thêm acc</strong> để nhập hàng loạt hoặc tải file Excel.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">Chưa có tài khoản nào trong bộ lọc này. Bấm <strong>+ Thêm acc</strong> để nhập hàng loạt hoặc tải file Excel.</td></tr>`;
       return;
     }
 
@@ -396,6 +471,12 @@
               ? '<span class="badge badge-amber">⏳ Nhường login</span>'
               : '<span class="badge badge-emerald">✓ Chờ lịch</span>';
       const hrs = (a.intervalHours || 2.4).toFixed(1).replace(/\.0$/, '');
+      const runnerAutoLabel = (a.assignedRunnerSource === 'group' && a.assignedRunnerName)
+        ? `Theo nhóm (${a.assignedRunnerName})`
+        : 'Tự động';
+      const runnerHint = a.effectiveAssignedRunnerId
+        ? `<div class="muted sm-text mt-6">${a.strictRunnerBinding !== false ? '🔒 Khóa chặt' : '🔓 Cho fallback'}${a.assignedRunnerSource === 'group' ? ' · theo nhóm' : ''}</div>`
+        : '';
       return `
         <tr>
           <td><input type="checkbox" class="row-chk" data-id="${esc(a.id)}" ${state.selectedIds.has(a.id) ? 'checked' : ''} /></td>
@@ -409,6 +490,12 @@
             <div class="muted sm-text">${esc(a.username)}${a.character ? ` · ${esc(a.character)}` : ''}</div>
           </td>
           <td><strong>S${a.server}</strong></td>
+          <td>
+            <select class="input-dark sm" style="max-width:190px;" data-acc-runner="${esc(a.id)}" title="Chọn máy Runner phụ trách">
+              ${buildRunnerOptionsHtml(runnerAutoLabel, a.assignedRunnerId || '')}
+            </select>
+            ${runnerHint}
+          </td>
           <td>${statusBadge}</td>
           <td class="tabular sm-text">
             <div><strong>${a.runsToday}/${a.runsPerDay} lượt</strong> (${hrs}h/lần)</div>
@@ -417,6 +504,7 @@
           <td>
             <div class="row-actions">
               <button type="button" class="btn sm ${a.enabled ? 'btn-emerald' : 'btn-ghost'}" data-toggle="${esc(a.id)}">${a.enabled ? 'Đang bật' : 'Đã tắt'}</button>
+              ${(a.status === 'waiting' || (a.blockedUntilMs && a.blockedUntilMs > Date.now())) ? `<button type="button" class="btn btn-amber sm" data-clear-block="${esc(a.id)}" title="Gỡ chờ nhường login">🔓 Gỡ chờ</button>` : ''}
               <button type="button" class="btn btn-primary sm" data-run="${esc(a.id)}" title="Chạy ngay">▶</button>
               <button type="button" class="btn btn-ghost sm" data-cfg="${esc(a.id)}" title="Cài đặt riêng">⚙</button>
               <button type="button" class="btn btn-ghost sm" data-log="${esc(a.id)}">Log</button>
@@ -434,18 +522,44 @@
         updateSelectedBulkBar();
       };
     });
+    tbody.querySelectorAll('[data-acc-runner]').forEach(sel => {
+      sel.onchange = async () => {
+        try {
+          const rid = sel.value;
+          await api(`/api/accounts/${sel.dataset.accRunner}`, {
+            method: 'PATCH',
+            json: { assignedRunnerId: rid },
+          });
+          toast(rid ? 'Đã gán cố định máy Runner cho tài khoản' : 'Đã chuyển tài khoản về Runner tự động');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    });
     tbody.querySelectorAll('[data-pin]').forEach(btn => {
       btn.onclick = async () => {
-        const acc = state.accounts.find(x => x.id === btn.dataset.pin);
-        await api(`/api/accounts/${acc.id}`, { method: 'PATCH', json: { pinned: !acc.pinned } });
-        await refreshAll();
+        try {
+          const acc = state.accounts.find(x => x.id === btn.dataset.pin);
+          await api(`/api/accounts/${acc.id}`, { method: 'PATCH', json: { pinned: !acc.pinned } });
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
     });
     tbody.querySelectorAll('[data-toggle]').forEach(btn => {
       btn.onclick = async () => {
-        const acc = state.accounts.find(x => x.id === btn.dataset.toggle);
-        await api(`/api/accounts/${acc.id}`, { method: 'PATCH', json: { enabled: !acc.enabled } });
-        await refreshAll();
+        try {
+          const acc = state.accounts.find(x => x.id === btn.dataset.toggle);
+          await api(`/api/accounts/${acc.id}`, { method: 'PATCH', json: { enabled: !acc.enabled } });
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    });
+    tbody.querySelectorAll('[data-clear-block]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          await api(`/api/accounts/${btn.dataset.clearBlock}`, { method: 'PATCH', json: { clearBlock: true } });
+          toast('Đã gỡ chờ nhường login');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
     });
     tbody.querySelectorAll('[data-run]').forEach(btn => {
@@ -464,6 +578,8 @@
           mode: 'account',
           id: acc.id,
           groupId: acc.groupId || '',
+          assignedRunnerId: acc.assignedRunnerId || '',
+          strictRunnerBinding: acc.strictRunnerBinding !== false,
           title: `⚙ Cài nhiệm vụ riêng: ${acc.displayName || acc.username} (S${acc.server})`,
           subtitle: `Nguồn hiện tại: ${acc.configSourceLabel}. Tầng ưu tiên: Cài riêng > Theo nhóm > Mặc định.`,
           hasClear: acc.hasOverrideConfig,
@@ -481,10 +597,12 @@
     tbody.querySelectorAll('[data-del]').forEach(btn => {
       btn.onclick = async () => {
         if (!confirm('Xóa tài khoản này khỏi TLQLG Cloud?')) return;
-        await api(`/api/accounts/${btn.dataset.del}`, { method: 'DELETE' });
-        state.selectedIds.delete(btn.dataset.del);
-        toast('Đã xóa tài khoản');
-        await refreshAll();
+        try {
+          await api(`/api/accounts/${btn.dataset.del}`, { method: 'DELETE' });
+          state.selectedIds.delete(btn.dataset.del);
+          toast('Đã xóa tài khoản');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
       };
     });
   }
@@ -513,14 +631,18 @@
   });
 
   $('btn-enable-all').onclick = async () => {
-    await api('/api/accounts/bulk-action', { method: 'POST', json: { action: 'enable' } });
-    toast('Đã bật toàn bộ tài khoản');
-    await refreshAll();
+    try {
+      await api('/api/accounts/bulk-action', { method: 'POST', json: { action: 'enable' } });
+      toast('Đã bật toàn bộ tài khoản');
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
   };
   $('btn-disable-all').onclick = async () => {
-    await api('/api/accounts/bulk-action', { method: 'POST', json: { action: 'disable' } });
-    toast('Đã tắt toàn bộ tài khoản');
-    await refreshAll();
+    try {
+      await api('/api/accounts/bulk-action', { method: 'POST', json: { action: 'disable' } });
+      toast('Đã tắt toàn bộ tài khoản');
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
   };
   $('btn-run-all').onclick = async () => {
     try {
@@ -530,13 +652,27 @@
     } catch (err) { toast(err.message, 'err'); }
   };
   $('btn-bulk-move').onclick = async () => {
-    await api('/api/accounts/bulk-action', {
-      method: 'POST',
-      json: { action: 'assign_group', accountIds: [...state.selectedIds], groupId: $('bulk-move-group').value },
-    });
-    state.selectedIds.clear();
-    toast('Đã chuyển nhóm cho các tài khoản đã chọn');
-    await refreshAll();
+    try {
+      await api('/api/accounts/bulk-action', {
+        method: 'POST',
+        json: { action: 'assign_group', accountIds: [...state.selectedIds], groupId: $('bulk-move-group').value },
+      });
+      state.selectedIds.clear();
+      toast('Đã chuyển nhóm cho các tài khoản đã chọn');
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('btn-bulk-runner').onclick = async () => {
+    try {
+      const rid = $('bulk-assign-runner').value;
+      await api('/api/accounts/bulk-action', {
+        method: 'POST',
+        json: { action: 'assign_runner', accountIds: [...state.selectedIds], assignedRunnerId: rid },
+      });
+      state.selectedIds.clear();
+      toast(rid ? 'Đã gán cố định máy Runner cho các tài khoản đã chọn' : 'Đã bỏ gán cố định Runner');
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
   };
   $('btn-bulk-run').onclick = async () => {
     try {
@@ -592,6 +728,7 @@
           raw: $('add-raw-list').value,
           defaultServer: Number($('add-default-server').value) || 552,
           groupId: $('add-target-group').value || null,
+          assignedRunnerId: $('add-target-runner')?.value || null,
         },
       });
       $('add-raw-list').value = '';
@@ -607,7 +744,8 @@
       const buf = await file.arrayBuffer();
       const sv = Number($('add-default-server').value) || 552;
       const gid = $('add-target-group').value || '';
-      const q = new URLSearchParams({ defaultServer: String(sv), groupId: gid, filename: file.name });
+      const rid = $('add-target-runner')?.value || '';
+      const q = new URLSearchParams({ defaultServer: String(sv), groupId: gid, assignedRunnerId: rid, filename: file.name });
       const res = await api(`/api/accounts/import-xlsx?${q}`, {
         method: 'POST',
         body: buf,
@@ -638,6 +776,8 @@
     grpRow.classList.toggle('hidden', ctx.mode !== 'account');
     if (ctx.mode === 'account') {
       $('cfg-account-group-select').value = ctx.groupId || '';
+      $('cfg-account-runner-select').value = ctx.assignedRunnerId || '';
+      $('cfg-account-strict-runner').checked = ctx.strictRunnerBinding !== false;
     }
 
     document.querySelectorAll('#cfg-subtabs .subtab').forEach(b => {
@@ -749,8 +889,11 @@
             ${cb('tangKinhCac', 'Tàng Kinh Các (nhận + học)')}
             ${cb('phuDaoTangKinhCac', 'Phụ đạo Tàng Kinh Các')}
             ${cb('trieuHoi', 'Triều Hội (nhận thu nhập)')}
+            ${cb('noiCac', 'Xử lý Nội Các')}
             ${cb('thaoPhat', 'Thảo Phạt')}
             ${cb('thongThuong', 'Thông Thương')}
+            ${cb('tangCapMonKhach', 'Tăng cấp Môn Khách (0/10 · +10 sôi nổi · 0 KNB)')}
+            ${cb('vuotAi', 'Vượt Ải (0/16 · +10 sôi nổi · 0 KNB)')}
           </div>
           <div class="form-grid-3 mt-12">
             <label class="field-label">Chế độ đánh Nhà Lao
@@ -827,6 +970,7 @@
         </div>
       `;
     } else if (t === '4') {
+      const zones = Array.isArray(c.tranhDoatZones) ? c.tranhDoatZones : [];
       body.innerHTML = `
         <div class="cfg-group">
           <div class="cfg-group-title">Boss Giờ Vàng (Mông Cổ · Cát Nhĩ Đan · Tam Phiên)</div>
@@ -852,6 +996,22 @@
                 <option value="priority" ${c.bossTamPhienMode === 'priority' ? 'selected' : ''}>★ Ưu tiên chỉ đánh Boss</option>
               </select>
             </label>
+          </div>
+          <div class="form-grid-3 mt-12">
+            <label class="field-label">Giới hạn MK đánh Boss (0 = không giới hạn)
+              <input type="number" min="0" max="200" class="input-dark sm" data-cfg-num="bossRetainerLimit" value="${c.bossRetainerLimit || 0}" />
+            </label>
+          </div>
+        </div>
+        <div class="cfg-group">
+          <div class="cfg-group-title">Mỏ Tài Nguyên / Tranh Đoạt (chọn Khu 1–4)</div>
+          <div class="check-grid">
+            ${[1, 2, 3, 4].map(z => `
+              <label class="check-item">
+                <input type="checkbox" data-cfg-zone="${z}" ${zones.includes(z) ? 'checked' : ''} />
+                <span>Khu ${z}</span>
+              </label>
+            `).join('')}
           </div>
         </div>
         <div class="cfg-group">
@@ -880,6 +1040,18 @@
             </label>
             <label class="field-label">Nhất Kỵ: MK chỉ định
               <input class="input-dark sm" data-cfg-str="nhatKyDesignatedRetainer" value="${esc(c.nhatKyDesignatedRetainer || '')}" placeholder="Trống = tự chọn" />
+            </label>
+            <label class="field-label">Nhất Kỵ: Thứ tự Môn Khách
+              <select class="input-dark sm" data-cfg-str="nhatKyRetainerOrder">
+                <option value="weak_to_strong" ${c.nhatKyRetainerOrder !== 'strong_to_weak' ? 'selected' : ''}>Yếu → Mạnh</option>
+                <option value="strong_to_weak" ${c.nhatKyRetainerOrder === 'strong_to_weak' ? 'selected' : ''}>Mạnh → Yếu</option>
+              </select>
+            </label>
+            <label class="field-label">Nhất Kỵ: Thứ tự Võ Trường
+              <select class="input-dark sm" data-cfg-str="nhatKyHallOrder">
+                <option value="weak_to_strong" ${c.nhatKyHallOrder !== 'strong_to_weak' ? 'selected' : ''}>Thấp → Cao (Yếu → Mạnh)</option>
+                <option value="strong_to_weak" ${c.nhatKyHallOrder === 'strong_to_weak' ? 'selected' : ''}>Cao → Thấp (Mạnh → Yếu)</option>
+              </select>
             </label>
           </div>
         </div>
@@ -958,16 +1130,24 @@
       });
       c.lmShopItems = shop;
     }
+    const zoneChecks = body.querySelectorAll('[data-cfg-zone]');
+    if (zoneChecks.length > 0) {
+      const selectedZones = [];
+      zoneChecks.forEach(el => {
+        if (el.checked) selectedZones.push(Number(el.dataset.cfgZone));
+      });
+      c.tranhDoatZones = selectedZones.sort((a, b) => a - b);
+    }
   }
 
   $('btn-cfg-safe-all').onclick = () => {
     readCfgInputsIntoDraft();
     const c = state.cfgContext.draft;
     Object.assign(c, {
-      phuTrach: true, hoaAn: true, hoangCung: true, hongNhan: true, nuoiCon: true,
-      thuVien: true, luuDay: true, tranThu: true, thamHoi: true, nhaLao: true,
-      bangXepHang: true, binhKho: true, tangKinhCac: true, thaoPhat: true, thongThuong: true,
-      ghepThuKhieuChienFree: true, ghepThuMoiChienFree: true, homThu: true, phucLoi: true, nvNgay: true,
+      phuTrach: true, tangCapMonKhach: true, hoaAn: true, hoangCung: true, hongNhan: true, nuoiCon: true,
+      thuVien: true, luuDay: true, tranThu: true, thamHoi: true, nhaLao: true, noiCac: true,
+      bangXepHang: true, binhKho: true, tangKinhCac: true, thaoPhat: true, thongThuong: true, vuotAi: true,
+      ghepThuKhieuChienFree: true, ghepThuMoiChienFree: true, homThu: true, phucLoi: true, nvNgay: true, thanhTuu: true,
       // Protect KNB
       ghepThuDienVoKnb: false, ghepThuTruyNaKnb: false, muaTuiThomThanMatKnb: false,
       muaTuiThomMiLucKnb: false, hdPhucLoiBuyKnb: false,
@@ -996,7 +1176,16 @@
         toast('Đã lưu cấu hình riêng cho nhóm!');
       } else if (ctx.mode === 'account') {
         const newGrp = $('cfg-account-group-select').value;
-        await api(`/api/accounts/${ctx.id}`, { method: 'PATCH', json: { groupId: newGrp } });
+        const newRunner = $('cfg-account-runner-select').value;
+        const strictRunner = $('cfg-account-strict-runner').checked;
+        await api(`/api/accounts/${ctx.id}`, {
+          method: 'PATCH',
+          json: {
+            groupId: newGrp,
+            assignedRunnerId: newRunner,
+            strictRunnerBinding: strictRunner,
+          },
+        });
         await api(`/api/accounts/${ctx.id}/config`, { method: 'PUT', json: { config: cfg } });
         toast('Đã lưu cấu hình riêng cho tài khoản!');
       }
@@ -1026,12 +1215,22 @@
   };
 
   // ================= TAB 2: DÒ KINH THÀNH =================
-  function renderKinhThanh() {
-    $('kt-bait').innerHTML = `<option value="">-- Không chỉ định --</option>` +
-      state.accounts.map(a => `<option value="${esc(a.id)}">${esc(a.displayName || a.username)} (S${a.server})</option>`).join('');
-    $('kt-runner').innerHTML = state.runners.length === 0
-      ? `<option value="">(Chưa có thiết bị Runner)</option>`
-      : state.runners.map(r => `<option value="${esc(r.id)}">${r.online ? '🟢' : '🔴'} ${esc(r.name)}</option>`).join('');
+  function renderKinhThanh(isAuto = false) {
+    const ktBait = $('kt-bait');
+    if (ktBait && !(isAuto && document.activeElement === ktBait)) {
+      const prevBait = ktBait.value;
+      ktBait.innerHTML = `<option value="">-- Không chỉ định --</option>` +
+        state.accounts.map(a => `<option value="${esc(a.id)}">${esc(a.displayName || a.username)} (S${a.server})</option>`).join('');
+      if ([...ktBait.options].some(o => o.value === prevBait)) ktBait.value = prevBait;
+    }
+    const ktRunner = $('kt-runner');
+    if (ktRunner && !(isAuto && document.activeElement === ktRunner)) {
+      const prevRunner = ktRunner.value;
+      ktRunner.innerHTML = state.runners.length === 0
+        ? `<option value="">(Chưa có thiết bị Runner)</option>`
+        : state.runners.map(r => `<option value="${esc(r.id)}">${r.online ? '🟢' : '🔴'} ${esc(r.name)}</option>`).join('');
+      if ([...ktRunner.options].some(o => o.value === prevRunner)) ktRunner.value = prevRunner;
+    }
 
     const tbody = $('kt-history-tbody');
     if (state.ktHistory.length === 0) {
@@ -1061,7 +1260,9 @@
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
   };
-  $('btn-kt-refresh').onclick = refreshAll;
+  $('btn-kt-refresh').onclick = async () => {
+    try { await refreshAll(); } catch (err) { toast(err.message, 'err'); }
+  };
 
   // ================= TAB 3: HOẠT ĐỘNG & LOG =================
   function renderLogs() {
@@ -1079,14 +1280,16 @@
       return;
     }
     tbody.innerHTML = rows.map(l => {
-      const ok = (l.steps || []).filter(s => s.outcome === 'completed' || s.outcome === 'done').length;
-      const err = (l.steps || []).filter(s => s.outcome === 'error' || s.outcome === 'uncertain' || s.outcome === 'duplicateLogin').length;
+      const steps = l.steps || [];
+      const ok = steps.filter(s => s.outcome === 'completed' || s.outcome === 'done').length;
+      const skipped = steps.filter(s => s.outcome === 'noFreeAttempts' || s.outcome === 'skipped').length;
+      const err = steps.length - ok - skipped;
       return `
         <tr>
           <td class="tabular sm-text">${fmtTime(l.timestampMs)}</td>
           <td><strong>${esc(l.username)}</strong> <span class="muted">(S${l.server})</span></td>
           <td><span class="badge ${err > 0 ? 'badge-amber' : 'badge-emerald'}">${esc(l.status)}</span></td>
-          <td class="sm-text tabular"><span class="green">✓ ${ok}</span> · <span class="red">✕ ${err}</span> · Tổng ${(l.steps || []).length}</td>
+          <td class="sm-text tabular"><span class="green">✓ ${ok}</span> · <span class="muted">• ${skipped} hết lượt</span> · <span class="red">✕ ${err}</span> · Tổng ${steps.length}</td>
           <td><button type="button" class="btn btn-ghost sm" data-view-log="${esc(l.id)}">Xem</button></td>
         </tr>
       `;
@@ -1114,7 +1317,9 @@
     });
   }
   $('log-account-filter').onchange = renderLogs;
-  $('btn-refresh-logs').onclick = refreshAll;
+  $('btn-refresh-logs').onclick = async () => {
+    try { await refreshAll(); } catch (err) { toast(err.message, 'err'); }
+  };
 
   // ================= TAB 4: 6 CALCULATORS =================
   document.querySelectorAll('#calc-subtabs .subtab').forEach(btn => {
@@ -1410,24 +1615,45 @@
   }
 
   // ================= TAB 5: RUNNERS / CLOUD PHONE =================
-  function renderRunners() {
+  function getDefaultWsScrcpyUrl() {
+    return (localStorage.getItem('tlqlg_ws_scrcpy_url') || state.wsScrcpyBaseUrl || '').trim();
+  }
+
+  function renderRunners(isAuto = false) {
     const listEl = $('runners-list');
+    const skipListReplace = isAuto && hasFocusedInput(listEl);
     const suggestedUrl = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
       ? ((state.lanUrls && state.lanUrls[0]) || location.origin)
       : location.origin;
+    const savedScrcpy = getDefaultWsScrcpyUrl();
+    if (!skipListReplace) {
     const urlBanner = `<div class="card-soft" style="grid-column:1/-1;">
       <div class="toolbar-row">
         <div>
-          <strong class="gold">URL máy chủ để dán vào App TLQLG (Cloud Phone / Điện thoại):</strong>
-          <div class="mt-6"><code>${esc(suggestedUrl)}</code> <span class="muted sm-text">(Không cần nhập mật khẩu game — chỉ cần dán URL này + Runner Token bên dưới vào tab Cài đặt của App TLQLG)</span></div>
+          <strong class="gold">URL máy chủ để dán vào App TLQLG (ReDroid / Cloud Phone):</strong>
+          <div class="mt-6"><code>${esc(suggestedUrl)}</code> <span class="muted sm-text">(Không lưu mật khẩu game — dán URL này + Runner Token bên dưới vào App TLQLG)</span></div>
         </div>
         <button type="button" class="btn btn-primary sm" id="btn-copy-server-url">Copy URL</button>
       </div>
+      <div class="toolbar-row mt-12" style="margin-bottom:0;border-top:1px solid var(--border);padding-top:10px;">
+        <div style="flex:1;min-width:240px;">
+          <strong class="indigo">📺 URL ws-scrcpy mặc định (Mở màn hình đăng nhập game trên trình duyệt):</strong>
+          <div class="muted sm-text">Mỗi người tự bấm mở màn hình container của mình để gõ mật khẩu 1 lần duy nhất trực tiếp trong game.</div>
+        </div>
+        <div class="row-actions">
+          <input id="global-ws-scrcpy-url" class="input-dark sm" style="min-width:250px;" value="${esc(savedScrcpy)}" placeholder="VD: https://screen.tenmien.com hoặc http://IP:8000" />
+          <button type="button" class="btn btn-ghost sm" id="btn-save-global-scrcpy">Lưu URL</button>
+          ${savedScrcpy ? `<a class="btn btn-emerald sm" href="${esc(savedScrcpy)}" target="_blank" rel="noopener">📺 Mở ws-scrcpy</a>` : ''}
+        </div>
+      </div>
     </div>`;
     if (state.runners.length === 0) {
-      listEl.innerHTML = urlBanner + `<div class="card-soft muted">Chưa có thiết bị Runner nào. Bấm <strong>+ Tạo thiết bị</strong> để lấy Runner Token ghép vào Cloud Phone (LDCloud / UgPhone / Redfinger).</div>`;
+      listEl.innerHTML = urlBanner + `<div class="card-soft muted">Chưa có thiết bị Runner nào. Bấm <strong>+ Tạo thiết bị</strong> để lấy Runner Token ghép vào ReDroid Docker hoặc Cloud Phone.</div>`;
     } else {
-      listEl.innerHTML = urlBanner + state.runners.map(r => `
+      listEl.innerHTML = urlBanner + state.runners.map(r => {
+        const boundCount = state.accounts.filter(a => a.effectiveAssignedRunnerId === r.id).length;
+        const screenUrl = (r.wsScrcpyUrl || savedScrcpy || '').trim();
+        return `
         <div class="card-soft">
           <div class="toolbar-row" style="margin-bottom:6px;">
             <div>
@@ -1436,34 +1662,82 @@
             </div>
             <span class="badge ${r.online ? 'badge-emerald' : 'badge-muted'}">${r.online ? '🟢 Online' : '⚫ Offline'}</span>
           </div>
-          <div class="sm-text muted">Trạng thái: <strong style="color:#fff">${esc(r.status)}</strong> · Trợ năng: ${r.accessibilityEnabled ? '✅ Bật' : '⚠️ Tắt'}</div>
+          <div class="sm-text muted">ID: <code>${esc(r.id)}</code> · Phụ trách: <strong style="color:#fff">${boundCount} acc</strong></div>
+          <div class="sm-text muted mt-6">Trạng thái: <strong style="color:#fff">${esc(r.status)}</strong> · Trợ năng: ${r.accessibilityEnabled ? '✅ Bật' : '⚠️ Tắt'}</div>
           ${r.activeTask ? `<div class="sm-text green mt-6">▶ ${esc(r.activeAccount || '')} · ${esc(r.activeTask)}</div>` : ''}
           <div class="sm-text muted mt-6">Heartbeat cuối: ${fmtTime(r.lastSeenMs)}</div>
+          ${r.wsScrcpyUrl ? `<div class="sm-text muted mt-6">Màn hình riêng: <code>${esc(r.wsScrcpyUrl)}</code></div>` : ''}
           <div class="mt-6"><code>${esc(r.token)}</code></div>
           <div class="row-actions mt-12">
+            <button type="button" class="btn btn-emerald sm" data-open-screen="${esc(r.id)}" data-screen-url="${esc(screenUrl)}">📺 Mở màn hình đăng nhập game</button>
+            <button type="button" class="btn btn-ghost sm" data-edit-scrcpy="${esc(r.id)}">✎ Link màn hình</button>
             <button type="button" class="btn btn-ghost sm" data-copy-token="${esc(r.token)}">Copy Token</button>
             <button type="button" class="btn btn-amber sm" data-cmd-stop="${esc(r.id)}">Dừng AUTO</button>
             <button type="button" class="btn btn-danger sm" data-del-runner="${esc(r.id)}">Xóa</button>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
 
+      listEl.querySelectorAll('[data-open-screen]').forEach(b => {
+        b.onclick = async () => {
+          try {
+            let url = (b.dataset.screenUrl || '').trim();
+            if (!url) {
+              const entered = prompt(
+                'Nhập URL ws-scrcpy để mở màn hình máy Android (VD: https://screen.tenmien.com hoặc http://IP_VPS:8000):',
+                getDefaultWsScrcpyUrl() || `http://${location.hostname}:8000`,
+              );
+              if (!entered || !entered.trim()) return;
+              url = entered.trim();
+              await api(`/api/runners/${b.dataset.openScreen}`, {
+                method: 'PATCH',
+                json: { wsScrcpyUrl: url },
+              });
+              await refreshAll();
+            }
+            window.open(url, '_blank', 'noopener');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      });
+      listEl.querySelectorAll('[data-edit-scrcpy]').forEach(b => {
+        b.onclick = async () => {
+          try {
+            const r = state.runners.find(x => x.id === b.dataset.editScrcpy);
+            const next = prompt(
+              `Link ws-scrcpy riêng cho ${r?.name || 'Runner'} (để trống = dùng URL mặc định):`,
+              r?.wsScrcpyUrl || '',
+            );
+            if (next === null) return;
+            await api(`/api/runners/${b.dataset.editScrcpy}`, {
+              method: 'PATCH',
+              json: { wsScrcpyUrl: next.trim() },
+            });
+            toast('Đã cập nhật link màn hình ws-scrcpy');
+            await refreshAll();
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      });
       listEl.querySelectorAll('[data-copy-token]').forEach(b => {
         b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copyToken); toast('Đã copy Runner Token!'); };
       });
       listEl.querySelectorAll('[data-cmd-stop]').forEach(b => {
         b.onclick = async () => {
-          await api(`/api/runners/${b.dataset.cmdStop}/command`, { method: 'POST', json: { action: 'stop' } });
-          toast('Đã gửi lệnh dừng tới Runner');
-          await refreshAll();
+          try {
+            await api(`/api/runners/${b.dataset.cmdStop}/command`, { method: 'POST', json: { action: 'stop' } });
+            toast('Đã gửi lệnh dừng tới Runner');
+            await refreshAll();
+          } catch (err) { toast(err.message, 'err'); }
         };
       });
       listEl.querySelectorAll('[data-del-runner]').forEach(b => {
         b.onclick = async () => {
-          if (!confirm('Xóa thiết bị Runner này?')) return;
-          await api(`/api/runners/${b.dataset.delRunner}`, { method: 'DELETE' });
-          toast('Đã xóa thiết bị Runner');
-          await refreshAll();
+          if (!confirm('Xóa thiết bị Runner này? Các acc đang gán máy này sẽ chuyển về Tự động.')) return;
+          try {
+            await api(`/api/runners/${b.dataset.delRunner}`, { method: 'DELETE' });
+            toast('Đã xóa thiết bị Runner');
+            await refreshAll();
+          } catch (err) { toast(err.message, 'err'); }
         };
       });
     }
@@ -1474,6 +1748,17 @@
         toast(`Đã copy URL: ${suggestedUrl}`);
       };
     }
+    const saveGlobalScrcpy = $('btn-save-global-scrcpy');
+    if (saveGlobalScrcpy) {
+      saveGlobalScrcpy.onclick = () => {
+        const val = ($('global-ws-scrcpy-url')?.value || '').trim();
+        if (val) localStorage.setItem('tlqlg_ws_scrcpy_url', val);
+        else localStorage.removeItem('tlqlg_ws_scrcpy_url');
+        toast('Đã lưu URL ws-scrcpy mặc định!');
+        renderRunners();
+      };
+    }
+    } // end !skipListReplace
 
     const cBody = $('commands-tbody');
     if (state.commands.length === 0) {
@@ -1495,9 +1780,14 @@
     try {
       await api('/api/runners', {
         method: 'POST',
-        json: { name: $('new-runner-name').value.trim(), platform: $('new-runner-platform').value },
+        json: {
+          name: $('new-runner-name').value.trim(),
+          platform: $('new-runner-platform').value,
+          wsScrcpyUrl: ($('new-runner-scrcpy')?.value || '').trim(),
+        },
       });
       $('new-runner-name').value = '';
+      if ($('new-runner-scrcpy')) $('new-runner-scrcpy').value = '';
       toast('Đã tạo thiết bị Runner mới!');
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
@@ -1529,7 +1819,12 @@
           <td><strong>${esc(u.displayName)}</strong></td>
           <td>${esc(u.email)}</td>
           <td><span class="badge ${u.role === 'admin' ? 'badge-amber' : 'badge-indigo'}">${esc(u.role)}</span></td>
-          <td class="tabular">${u.maxAccounts}</td>
+          <td class="tabular">
+            <div class="row-actions">
+              <input type="number" min="1" max="5000" class="input-dark sm" style="width:84px;" data-adm-max-input="${esc(u.id)}" value="${u.maxAccounts}" />
+              <button type="button" class="btn btn-ghost sm" data-adm-max-save="${esc(u.id)}">Lưu</button>
+            </div>
+          </td>
           <td class="tabular">${u.accountCount} acc · ${u.runnerCount} runner</td>
           <td><span class="badge ${u.active ? 'badge-emerald' : 'badge-red'}">${u.active ? 'Hoạt động' : 'Đã khóa'}</span></td>
           <td>
@@ -1541,33 +1836,68 @@
         </tr>
       `).join('');
 
+      $('admin-users-tbody').querySelectorAll('[data-adm-max-save]').forEach(b => {
+        b.onclick = async () => {
+          try {
+            const uid = b.dataset.admMaxSave;
+            const inp = $('admin-users-tbody').querySelector(`[data-adm-max-input="${uid}"]`);
+            const val = Math.max(1, Math.min(5000, parseInt(inp?.value || '100', 10) || 100));
+            await api(`/api/admin/users/${uid}`, { method: 'PATCH', json: { maxAccounts: val } });
+            toast(`Đã cập nhật giới hạn ${val} tài khoản`);
+            await loadAdminPanel();
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      });
       $('admin-users-tbody').querySelectorAll('[data-adm-role]').forEach(b => {
         b.onclick = async () => {
-          const u = state.adminUsers.find(x => x.id === b.dataset.admRole);
-          await api(`/api/admin/users/${u.id}`, { method: 'PATCH', json: { role: u.role === 'admin' ? 'user' : 'admin' } });
-          toast('Đã cập nhật vai trò');
-          await loadAdminPanel();
+          try {
+            const u = state.adminUsers.find(x => x.id === b.dataset.admRole);
+            await api(`/api/admin/users/${u.id}`, { method: 'PATCH', json: { role: u.role === 'admin' ? 'user' : 'admin' } });
+            toast('Đã cập nhật vai trò');
+            await loadAdminPanel();
+          } catch (err) { toast(err.message, 'err'); }
         };
       });
       $('admin-users-tbody').querySelectorAll('[data-adm-act]').forEach(b => {
         b.onclick = async () => {
-          const u = state.adminUsers.find(x => x.id === b.dataset.admAct);
-          await api(`/api/admin/users/${u.id}`, { method: 'PATCH', json: { active: !u.active } });
-          toast('Đã cập nhật trạng thái người dùng');
-          await loadAdminPanel();
+          try {
+            const u = state.adminUsers.find(x => x.id === b.dataset.admAct);
+            await api(`/api/admin/users/${u.id}`, { method: 'PATCH', json: { active: !u.active } });
+            toast('Đã cập nhật trạng thái người dùng');
+            await loadAdminPanel();
+          } catch (err) { toast(err.message, 'err'); }
         };
       });
     } catch (err) { toast(err.message, 'err'); }
   }
 
   // ================= PROFILE & MODALS =================
-  $('hdr-profile-btn').onclick = () => {
+  function renderProfileBox() {
     const u = state.user;
     $('profile-info-box').innerHTML = `
       <div><strong>${esc(u.displayName)}</strong> · <span class="badge badge-indigo">${esc(u.role)}</span></div>
       <div class="muted sm-text mt-6">Email: ${esc(u.email)} · Giới hạn: ${u.maxAccounts} tài khoản</div>
     `;
+    $('email-new').value = u.email || '';
+  }
+
+  $('hdr-profile-btn').onclick = () => {
+    renderProfileBox();
     $('modal-profile').classList.remove('hidden');
+  };
+
+  $('change-email-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const data = await api('/api/me/email', {
+        method: 'POST',
+        json: { newEmail: $('email-new').value.trim(), currentPassword: $('email-pw').value },
+      });
+      if (data && data.user) state.user = data.user;
+      $('email-pw').value = '';
+      renderProfileBox();
+      toast('Đã đổi Email đăng nhập thành công!');
+    } catch (err) { toast(err.message, 'err'); }
   };
 
   $('change-pw-form').onsubmit = async (e) => {
@@ -1594,9 +1924,11 @@
     btn.onclick = () => $(btn.dataset.closeModal).classList.add('hidden');
   });
 
-  // Auto-refresh every 15s when logged in
+  // Auto-refresh every 15s when logged in (paused while a modal is open)
   setInterval(() => {
-    if (state.token && state.user) refreshAll().catch(() => {});
+    if (!state.token || !state.user) return;
+    if (hasOpenModal()) return;
+    refreshAll({ isAuto: true }).catch(() => {});
   }, 15000);
 
   startVnClock();

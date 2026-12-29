@@ -88,7 +88,7 @@
       <button type="button" class="nav-tab" data-tab="calculators">🧮 Tra cứu & Tính toán</button>
       <button type="button" class="nav-tab" data-tab="runners">📱 Thiết bị Runner</button>
       <button type="button" class="nav-tab" data-tab="guide">📖 Hướng dẫn</button>
-      <button type="button" class="nav-tab nav-tab-admin" data-tab="admin">★ Quản trị</button>
+      <button type="button" class="nav-tab nav-tab-admin hidden" data-tab="admin">★ Quản trị</button>
     </nav>
 
     <!-- Global KPI Strip -->
@@ -148,6 +148,8 @@
             <span id="selected-count-label">Đã tích 0 acc</span>
             <select id="bulk-move-group" class="input-dark sm"></select>
             <button type="button" id="btn-bulk-move" class="btn btn-ghost sm">Chuyển nhóm</button>
+            <select id="bulk-assign-runner" class="input-dark sm"></select>
+            <button type="button" id="btn-bulk-runner" class="btn btn-ghost sm">Gán Runner</button>
             <button type="button" id="btn-bulk-cfg" class="btn btn-ghost sm">⚙ Cài NV cho acc đã tích</button>
             <button type="button" id="btn-bulk-run" class="btn btn-emerald sm">▶ Chạy acc đã tích</button>
           </div>
@@ -160,6 +162,7 @@
                   <th style="width:36px">★</th>
                   <th>Tài khoản / Nhân vật / Nhóm</th>
                   <th>Server</th>
+                  <th>Máy Runner phụ trách</th>
                   <th>Trạng thái</th>
                   <th>Lượt hôm nay / Lịch chạy</th>
                   <th>Điều khiển</th>
@@ -262,12 +265,14 @@
               <p class="muted">Tạo Runner Token và dán vào mục <strong>Cài đặt → Kết nối TLQLG Cloud</strong> trên App TLQLG (đang chạy trên Cloud Phone LDCloud/UgPhone/Redfinger hoặc máy phụ).</p>
             </div>
             <div class="row-actions">
-              <input id="new-runner-name" class="input-dark sm" placeholder="Tên máy (VD: LDCloud #1)" />
+              <input id="new-runner-name" class="input-dark sm" placeholder="Tên máy (VD: ReDroid #1)" />
               <select id="new-runner-platform" class="input-dark sm">
+                <option value="ReDroid">ReDroid (Cloud Free 0đ)</option>
                 <option value="CloudPhone">Cloud Phone (LDCloud/UgPhone)</option>
                 <option value="Android">Điện thoại phụ Android</option>
                 <option value="Emulator">Giả lập PC / VPS</option>
               </select>
+              <input id="new-runner-scrcpy" class="input-dark sm" placeholder="Link ws-scrcpy (tùy chọn)" />
               <button type="button" id="btn-create-runner" class="btn btn-primary">+ Tạo thiết bị</button>
             </div>
           </div>
@@ -359,12 +364,15 @@
         <button type="button" class="seg-btn active" data-add-mode="text">Nhập danh sách</button>
         <button type="button" class="seg-btn" data-add-mode="file">Upload Excel / CSV</button>
       </div>
-      <div class="form-grid-2 mb-12">
+      <div class="form-grid-3 mb-12">
         <label class="field-label">Server mặc định
           <input id="add-default-server" class="input-dark" type="number" value="552" min="1" />
         </label>
         <label class="field-label">Gán vào nhóm tab
           <select id="add-target-group" class="input-dark"></select>
+        </label>
+        <label class="field-label">Máy Runner phụ trách
+          <select id="add-target-runner" class="input-dark"></select>
         </label>
       </div>
 
@@ -406,8 +414,17 @@
       </div>
 
       <div id="cfg-account-group-row" class="mb-12 hidden">
-        <label class="field-label">Chuyển nhóm cho tài khoản này
-          <select id="cfg-account-group-select" class="input-dark sm"></select>
+        <div class="form-grid-2">
+          <label class="field-label">Chuyển nhóm cho tài khoản này
+            <select id="cfg-account-group-select" class="input-dark sm"></select>
+          </label>
+          <label class="field-label">Máy Runner phụ trách (gán cố định container)
+            <select id="cfg-account-runner-select" class="input-dark sm"></select>
+          </label>
+        </div>
+        <label class="check-item mt-6">
+          <input type="checkbox" id="cfg-account-strict-runner" checked />
+          <span>Khóa chặt máy Runner (<code>strictRunnerBinding</code> — chỉ chạy trên đúng container đã chọn, không tự đẩy sang máy chưa đăng nhập acc này)</span>
         </label>
       </div>
 
@@ -455,6 +472,16 @@
         <button type="button" class="icon-close" data-close-modal="modal-profile">✕</button>
       </div>
       <div id="profile-info-box" class="card-soft mb-12"></div>
+      <form id="change-email-form" class="auth-form mb-12">
+        <h4 class="card-subtitle">Đổi Email đăng nhập chính</h4>
+        <label class="field-label">Email mới
+          <input id="email-new" class="input-dark" type="email" required placeholder="ban@gmail.com" />
+        </label>
+        <label class="field-label">Mật khẩu hiện tại (xác nhận)
+          <input id="email-pw" class="input-dark" type="password" required />
+        </label>
+        <button type="submit" class="btn btn-gold">Cập nhật Email</button>
+      </form>
       <form id="change-pw-form" class="auth-form">
         <h4 class="card-subtitle">Đổi mật khẩu đăng nhập</h4>
         <label class="field-label">Mật khẩu hiện tại

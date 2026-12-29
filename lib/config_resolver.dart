@@ -115,4 +115,24 @@ class ConfigResolver {
     }
     return Duration(seconds: cfg.conflictWaitSeconds.clamp(15, 14400));
   }
+
+  /// Resolves the effective assigned Runner ID for [account]:
+  /// 1. Account's own `assignedRunnerId` (if non-empty)
+  /// 2. Account's group `assignedRunnerId` (if non-empty)
+  /// 3. `null` (auto load-balancing across online runners)
+  static ({String? runnerId, String source}) resolveAssignedRunner({
+    required GameAccount account,
+    required Map<String, AccountGroup> groupsById,
+  }) {
+    final accRunner = account.assignedRunnerId?.trim();
+    if (accRunner != null && accRunner.isNotEmpty) {
+      return (runnerId: accRunner, source: 'account');
+    }
+    final group = account.groupId != null ? groupsById[account.groupId] : null;
+    final grpRunner = group?.assignedRunnerId?.trim();
+    if (grpRunner != null && grpRunner.isNotEmpty) {
+      return (runnerId: grpRunner, source: 'group');
+    }
+    return (runnerId: null, source: 'auto');
+  }
 }

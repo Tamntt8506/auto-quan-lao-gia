@@ -2,7 +2,8 @@
 FROM dart:stable AS build
 
 WORKDIR /app
-COPY pubspec.yaml ./
+COPY pubspec.* ./
+RUN dart pub get
 COPY lib ./lib
 COPY bin ./bin
 

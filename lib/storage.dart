@@ -1,15 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'config_resolver.dart';
 import 'crypto_zip.dart';
 import 'models.dart';
 
-/// Multi-user persistent storage with atomic file saves and strict per-user data isolation.
+/// Multi-user persistent storage with serialized atomic file saves and strict per-user data isolation.
 class CloudStorage {
   final String dataFilePath;
 
   final Map<String, CloudUser> usersById = {};
-  final Map<String, String> sessions = {}; // token -> userId
+  final Map<String, CloudSession> sessions = {}; // token -> CloudSession
   final Map<String, AccountGroup> groupsById = {};
   final Map<String, GameAccount> accountsById = {};
   final List<CloudRunLog> runLogs = [];
@@ -20,6 +21,10 @@ class CloudStorage {
   static const int maxLogsPerUser = 300;
   static const int maxSearchesPerUser = 100;
   static const int maxCommands = 500;
+  static const int sessionTtlMs = CloudSession.defaultTtlMs;
+
+  Future<void> _saveQueue = Future<void>.value();
+  int _saveSeq = 0;
 
   CloudStorage(this.dataFilePath);
 
@@ -43,9 +48,17 @@ class CloudStorage {
         final user = CloudUser.fromJson(Map<String, dynamic>.from(u as Map));
         usersById[user.id] = user;
       }
-      sessions
-        ..clear()
-        ..addAll(Map<String, String>.from((data['sessions'] as Map?) ?? const {}));
+      sessions.clear();
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final rawSessions = data['sessions'];
+      if (rawSessions is Map) {
+        for (final entry in rawSessions.entries) {
+          final sess = CloudSession.fromDynamic(entry.value, nowMs: nowMs);
+          if (sess.userId.isNotEmpty && !sess.isExpired(nowMs)) {
+            sessions[entry.key.toString()] = sess;
+          }
+        }
+      }
       groupsById.clear();
       for (final g in (data['groups'] as List?) ?? const []) {
         final grp = AccountGroup.fromJson(Map<String, dynamic>.from(g as Map));
@@ -104,12 +117,22 @@ class CloudStorage {
     usersById[admin.id] = admin;
   }
 
-  Future<void> save() async {
+  Future<void> save() {
+    final next = _saveQueue.then((_) => _writeToDisk());
+    _saveQueue = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _writeToDisk() async {
     final file = File(dataFilePath);
     await file.parent.create(recursive: true);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    sessions.removeWhere((_, s) => s.isExpired(nowMs));
     final payload = jsonEncode({
       'users': usersById.values.map((u) => u.toJson(includeSecret: true)).toList(),
-      'sessions': sessions,
+      'sessions': {
+        for (final e in sessions.entries) e.key: e.value.toJson(),
+      },
       'groups': groupsById.values.map((g) => g.toJson()).toList(),
       'accounts': accountsById.values.map((a) => a.toJson()).toList(),
       'runLogs': runLogs.map((l) => l.toJson()).toList(),
@@ -117,12 +140,63 @@ class CloudStorage {
       'runners': runnersById.values.map((r) => r.toJson(includeToken: true)).toList(),
       'commands': commands.map((c) => c.toJson()).toList(),
     });
-    final tmp = File('$dataFilePath.tmp');
+    final seq = ++_saveSeq;
+    final tmp = File('$dataFilePath.${DateTime.now().microsecondsSinceEpoch}.$seq.tmp');
     await tmp.writeAsString(payload, flush: true);
-    if (await file.exists()) {
-      await file.delete();
+    try {
+      await _atomicReplaceWithRetry(tmp, file);
+    } catch (_) {
+      if (await tmp.exists()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      rethrow;
     }
-    await tmp.rename(dataFilePath);
+  }
+
+  Future<void> _atomicReplaceWithRetry(File tmp, File target) async {
+    const maxAttempts = 6;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await tmp.rename(target.path);
+        return;
+      } on FileSystemException {
+        if (!Platform.isWindows) {
+          if (attempt == maxAttempts) rethrow;
+          await Future<void>.delayed(Duration(milliseconds: 20 * attempt));
+          continue;
+        }
+        // On Windows, File.rename over an existing file may fail if the target exists
+        // or is briefly locked by AV/indexers. Safely swap via backup so dataFilePath
+        // is never left missing if rename fails.
+        final bak = File('$dataFilePath.bak');
+        try {
+          if (await target.exists()) {
+            if (await bak.exists()) {
+              await bak.delete();
+            }
+            await target.rename(bak.path);
+          }
+          await tmp.rename(target.path);
+          if (await bak.exists()) {
+            try {
+              await bak.delete();
+            } catch (_) {}
+          }
+          return;
+        } on FileSystemException {
+          // Restore backup if target was moved out and tmp rename failed.
+          if (!await target.exists() && await bak.exists()) {
+            try {
+              await bak.rename(target.path);
+            } catch (_) {}
+          }
+          if (attempt == maxAttempts) rethrow;
+          await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+        }
+      }
+    }
   }
 
   CloudUser? findUserByEmail(String email) {
@@ -133,11 +207,15 @@ class CloudStorage {
     return null;
   }
 
-  CloudUser? userForSession(String? token) {
+  CloudUser? userForSession(String? token, {int? nowMs}) {
     if (token == null || token.isEmpty) return null;
-    final uid = sessions[token];
-    if (uid == null) return null;
-    final u = usersById[uid];
+    final sess = sessions[token];
+    if (sess == null) return null;
+    if (sess.isExpired(nowMs)) {
+      sessions.remove(token);
+      return null;
+    }
+    final u = usersById[sess.userId];
     if (u == null || !u.active) return null;
     return u;
   }
@@ -150,10 +228,27 @@ class CloudStorage {
     return null;
   }
 
-  String createSession(String userId) {
+  String createSession(String userId, {int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final token = 'sess_${CryptoUtil.randomHex(24)}';
-    sessions[token] = userId;
+    sessions[token] = CloudSession(
+      userId: userId,
+      createdAtMs: now,
+      expiresAtMs: now + sessionTtlMs,
+    );
     return token;
+  }
+
+  int revokeOtherSessions(String userId, String? keepToken) {
+    var removed = 0;
+    sessions.removeWhere((tok, sess) {
+      if (sess.userId == userId && tok != keepToken) {
+        removed++;
+        return true;
+      }
+      return false;
+    });
+    return removed;
   }
 
   List<AccountGroup> groupsForUser(String userId) {

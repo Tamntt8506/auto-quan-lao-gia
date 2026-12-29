@@ -1,5 +1,56 @@
 /// Core data models for TLQLG Cloud Server (multi-user, 3-tier config, scheduler, logs, runners).
 
+class CloudSession {
+  final String userId;
+  final int createdAtMs;
+  final int expiresAtMs;
+
+  static const int defaultTtlMs = 30 * 24 * 3600 * 1000; // 30 days
+
+  const CloudSession({
+    required this.userId,
+    required this.createdAtMs,
+    required this.expiresAtMs,
+  });
+
+  bool isExpired([int? nowMs]) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return expiresAtMs > 0 && now >= expiresAtMs;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'userId': userId,
+    'createdAtMs': createdAtMs,
+    'expiresAtMs': expiresAtMs,
+  };
+
+  factory CloudSession.fromDynamic(Object? raw, {int? nowMs}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    if (raw is String) {
+      return CloudSession(
+        userId: raw,
+        createdAtMs: now,
+        expiresAtMs: now + defaultTtlMs,
+      );
+    }
+    if (raw is Map) {
+      final m = Map<String, dynamic>.from(raw);
+      final created = m['createdAtMs'] is num
+          ? (m['createdAtMs'] as num).toInt()
+          : now;
+      final expires = m['expiresAtMs'] is num
+          ? (m['expiresAtMs'] as num).toInt()
+          : created + defaultTtlMs;
+      return CloudSession(
+        userId: m['userId'] as String? ?? '',
+        createdAtMs: created,
+        expiresAtMs: expires,
+      );
+    }
+    return CloudSession(userId: '', createdAtMs: now, expiresAtMs: 0);
+  }
+}
+
 class CloudUser {
   final String id;
   final String email;
@@ -26,6 +77,7 @@ class CloudUser {
   bool get isAdmin => role == 'admin';
 
   CloudUser copyWith({
+    String? email,
     String? displayName,
     String? passwordHash,
     String? role,
@@ -34,7 +86,7 @@ class CloudUser {
     TaskConfig? defaultConfig,
   }) => CloudUser(
     id: id,
-    email: email,
+    email: email ?? this.email,
     displayName: displayName ?? this.displayName,
     passwordHash: passwordHash ?? this.passwordHash,
     role: role ?? this.role,
@@ -77,6 +129,7 @@ class AccountGroup {
   final String id;
   final String userId;
   final String name;
+  final String? assignedRunnerId;
   final TaskConfig? customConfig;
   final int createdAtMs;
 
@@ -84,6 +137,7 @@ class AccountGroup {
     required this.id,
     required this.userId,
     required this.name,
+    this.assignedRunnerId,
     this.customConfig,
     required this.createdAtMs,
   });
@@ -92,12 +146,17 @@ class AccountGroup {
 
   AccountGroup copyWith({
     String? name,
+    String? assignedRunnerId,
+    bool clearAssignedRunner = false,
     TaskConfig? customConfig,
     bool clearCustomConfig = false,
   }) => AccountGroup(
     id: id,
     userId: userId,
     name: name ?? this.name,
+    assignedRunnerId: clearAssignedRunner
+        ? null
+        : (assignedRunnerId ?? this.assignedRunnerId),
     customConfig: clearCustomConfig ? null : (customConfig ?? this.customConfig),
     createdAtMs: createdAtMs,
   );
@@ -106,22 +165,28 @@ class AccountGroup {
     'id': id,
     'userId': userId,
     'name': name,
+    'assignedRunnerId': assignedRunnerId,
     'hasCustomConfig': hasCustomConfig,
     'customConfig': customConfig?.toJson(),
     'createdAtMs': createdAtMs,
   };
 
-  factory AccountGroup.fromJson(Map<String, dynamic> json) => AccountGroup(
-    id: json['id'] as String,
-    userId: json['userId'] as String,
-    name: json['name'] as String,
-    customConfig: json['customConfig'] is Map
-        ? TaskConfig.fromJson(
-            Map<String, dynamic>.from(json['customConfig'] as Map),
-          )
-        : null,
-    createdAtMs: json['createdAtMs'] as int? ?? 0,
-  );
+  factory AccountGroup.fromJson(Map<String, dynamic> json) {
+    final rawRunner = (json['assignedRunnerId'] as String?)?.trim();
+    return AccountGroup(
+      id: json['id'] as String,
+      userId: json['userId'] as String,
+      name: json['name'] as String,
+      assignedRunnerId:
+          (rawRunner != null && rawRunner.isNotEmpty) ? rawRunner : null,
+      customConfig: json['customConfig'] is Map
+          ? TaskConfig.fromJson(
+              Map<String, dynamic>.from(json['customConfig'] as Map),
+            )
+          : null,
+      createdAtMs: json['createdAtMs'] as int? ?? 0,
+    );
+  }
 }
 
 class GameAccount {
@@ -142,6 +207,7 @@ class GameAccount {
   final int? nextRunAtMs;
   final int? blockedUntilMs;
   final String? assignedRunnerId;
+  final bool strictRunnerBinding;
   final TaskConfig? overrideConfig;
   final int createdAtMs;
 
@@ -163,6 +229,7 @@ class GameAccount {
     this.nextRunAtMs,
     this.blockedUntilMs,
     this.assignedRunnerId,
+    this.strictRunnerBinding = true,
     this.overrideConfig,
     required this.createdAtMs,
   });
@@ -191,6 +258,7 @@ class GameAccount {
     bool clearBlockedUntil = false,
     String? assignedRunnerId,
     bool clearAssignedRunner = false,
+    bool? strictRunnerBinding,
     TaskConfig? overrideConfig,
     bool clearOverrideConfig = false,
   }) => GameAccount(
@@ -214,6 +282,7 @@ class GameAccount {
     assignedRunnerId: clearAssignedRunner
         ? null
         : (assignedRunnerId ?? this.assignedRunnerId),
+    strictRunnerBinding: strictRunnerBinding ?? this.strictRunnerBinding,
     overrideConfig: clearOverrideConfig
         ? null
         : (overrideConfig ?? this.overrideConfig),
@@ -239,36 +308,42 @@ class GameAccount {
     'nextRunAtMs': nextRunAtMs,
     'blockedUntilMs': blockedUntilMs,
     'assignedRunnerId': assignedRunnerId,
+    'strictRunnerBinding': strictRunnerBinding,
     'hasOverrideConfig': hasOverrideConfig,
     'overrideConfig': overrideConfig?.toJson(),
     'createdAtMs': createdAtMs,
   };
 
-  factory GameAccount.fromJson(Map<String, dynamic> json) => GameAccount(
-    id: json['id'] as String,
-    userId: json['userId'] as String,
-    username: json['username'] as String,
-    server: json['server'] as int,
-    character: json['character'] as String? ?? '',
-    displayName: json['displayName'] as String? ?? '',
-    groupId: json['groupId'] as String?,
-    enabled: json['enabled'] as bool? ?? true,
-    pinned: json['pinned'] as bool? ?? false,
-    status: json['status'] as String? ?? 'idle',
-    lastError: json['lastError'] as String?,
-    runsToday: json['runsToday'] as int? ?? 0,
-    lastRunDayVn: json['lastRunDayVn'] as String? ?? '',
-    lastRunAtMs: json['lastRunAtMs'] as int?,
-    nextRunAtMs: json['nextRunAtMs'] as int?,
-    blockedUntilMs: json['blockedUntilMs'] as int?,
-    assignedRunnerId: json['assignedRunnerId'] as String?,
-    overrideConfig: json['overrideConfig'] is Map
-        ? TaskConfig.fromJson(
-            Map<String, dynamic>.from(json['overrideConfig'] as Map),
-          )
-        : null,
-    createdAtMs: json['createdAtMs'] as int? ?? 0,
-  );
+  factory GameAccount.fromJson(Map<String, dynamic> json) {
+    final rawRunner = (json['assignedRunnerId'] as String?)?.trim();
+    return GameAccount(
+      id: json['id'] as String,
+      userId: json['userId'] as String,
+      username: json['username'] as String,
+      server: json['server'] as int,
+      character: json['character'] as String? ?? '',
+      displayName: json['displayName'] as String? ?? '',
+      groupId: json['groupId'] as String?,
+      enabled: json['enabled'] as bool? ?? true,
+      pinned: json['pinned'] as bool? ?? false,
+      status: json['status'] as String? ?? 'idle',
+      lastError: json['lastError'] as String?,
+      runsToday: json['runsToday'] as int? ?? 0,
+      lastRunDayVn: json['lastRunDayVn'] as String? ?? '',
+      lastRunAtMs: json['lastRunAtMs'] as int?,
+      nextRunAtMs: json['nextRunAtMs'] as int?,
+      blockedUntilMs: json['blockedUntilMs'] as int?,
+      assignedRunnerId:
+          (rawRunner != null && rawRunner.isNotEmpty) ? rawRunner : null,
+      strictRunnerBinding: json['strictRunnerBinding'] as bool? ?? true,
+      overrideConfig: json['overrideConfig'] is Map
+          ? TaskConfig.fromJson(
+              Map<String, dynamic>.from(json['overrideConfig'] as Map),
+            )
+          : null,
+      createdAtMs: json['createdAtMs'] as int? ?? 0,
+    );
+  }
 }
 
 /// Complete 5-tab automation configuration modeled after QLG Auto Cloud.
@@ -276,6 +351,7 @@ class GameAccount {
 class TaskConfig {
   // Tab 1: Phủ Trạch & Sử Tiết
   final bool phuTrach;
+  final bool tangCapMonKhach;
   final int suGiaChoice; // 2 = Chính Tích, 1 = Tài Nguyên
   final bool hoaAn;
   final bool hoangCung;
@@ -312,10 +388,12 @@ class TaskConfig {
   final bool tangKinhCac;
   final bool phuDaoTangKinhCac;
   final bool trieuHoi;
+  final bool noiCac;
   final bool thaoPhat;
   final int thaoPhatStages;
   final bool thongThuong;
   final int thongThuongStages;
+  final bool vuotAi;
   final bool ghepThuKhieuChienFree;
   final bool ghepThuMoiChienFree;
   final bool ghepThuDienVoKnb; // KNB - default OFF
@@ -372,6 +450,7 @@ class TaskConfig {
 
   const TaskConfig({
     this.phuTrach = true,
+    this.tangCapMonKhach = false,
     this.suGiaChoice = 2,
     this.hoaAn = true,
     this.hoangCung = true,
@@ -406,10 +485,12 @@ class TaskConfig {
     this.tangKinhCac = true,
     this.phuDaoTangKinhCac = false,
     this.trieuHoi = false,
+    this.noiCac = false,
     this.thaoPhat = true,
     this.thaoPhatStages = 10,
     this.thongThuong = true,
     this.thongThuongStages = 10,
+    this.vuotAi = false,
     this.ghepThuKhieuChienFree = true,
     this.ghepThuMoiChienFree = true,
     this.ghepThuDienVoKnb = false,
@@ -461,16 +542,19 @@ class TaskConfig {
 
   double get intervalHours => runsPerDay <= 0 ? 24.0 : 24.0 / runsPerDay;
 
-  /// Maps cloud task toggles to the exact 27 task names supported by the Flutter TLQLG executor.
+  /// Maps cloud task toggles to the exact 30 task names supported by the Flutter TLQLG executor.
   List<String> toFlutterTaskList() {
     final out = <String>[];
     if (phuTrach || hoaAn || hongNhan || nuoiCon) out.add('Phủ trạch');
+    if (tangCapMonKhach) out.add('Tăng cấp môn khách');
     if (thuVien) out.add('Thư viện');
     if (binhKho) out.add('Binh khố');
     if (hoangCung) out.add('Hoàng cung');
+    if (noiCac) out.add('Xử lý nội các');
     if (thaoPhat) out.add('Thảo phạt');
     if (luuDay) out.add('Lưu đày');
     if (thongThuong) out.add('Thông thương');
+    if (vuotAi) out.add('Vượt ải');
     if (tangKinhCac) out.add('Tàng Kinh Các');
     if (thamHoi) out.add('Thăm hỏi');
     if (bangXepHang) out.add('Bảng xếp hạng');
@@ -509,6 +593,7 @@ class TaskConfig {
 
   Map<String, dynamic> toJson() => {
     'phuTrach': phuTrach,
+    'tangCapMonKhach': tangCapMonKhach,
     'suGiaChoice': suGiaChoice,
     'hoaAn': hoaAn,
     'hoangCung': hoangCung,
@@ -543,10 +628,12 @@ class TaskConfig {
     'tangKinhCac': tangKinhCac,
     'phuDaoTangKinhCac': phuDaoTangKinhCac,
     'trieuHoi': trieuHoi,
+    'noiCac': noiCac,
     'thaoPhat': thaoPhat,
     'thaoPhatStages': thaoPhatStages,
     'thongThuong': thongThuong,
     'thongThuongStages': thongThuongStages,
+    'vuotAi': vuotAi,
     'ghepThuKhieuChienFree': ghepThuKhieuChienFree,
     'ghepThuMoiChienFree': ghepThuMoiChienFree,
     'ghepThuDienVoKnb': ghepThuDienVoKnb,
@@ -607,6 +694,33 @@ class TaskConfig {
       return val;
     }
     String s(String k, String d) => json[k] is String ? json[k] as String : d;
+    const validLmBuildModes = {
+      'off',
+      'item_400',
+      'item_1200',
+      'knb_10',
+      'knb_50',
+      'knb_200',
+    };
+    const validNhatKyOrders = {'weak_to_strong', 'strong_to_weak'};
+    final rawLmBuild = s('lmBuildMode', 'off');
+    final normLmBuild = validLmBuildModes.contains(rawLmBuild) ? rawLmBuild : 'off';
+    final rawRetOrder = s('nhatKyRetainerOrder', 'weak_to_strong');
+    final normRetOrder =
+        validNhatKyOrders.contains(rawRetOrder) ? rawRetOrder : 'weak_to_strong';
+    final rawHallOrder = s('nhatKyHallOrder', 'weak_to_strong');
+    final normHallOrder =
+        validNhatKyOrders.contains(rawHallOrder) ? rawHallOrder : 'weak_to_strong';
+    final rawZones = json['tranhDoatZones'];
+    final normZones = rawZones is List
+        ? (rawZones
+            .map((e) => e is num ? e.toInt() : int.tryParse(e.toString()))
+            .whereType<int>()
+            .where((z) => z >= 1 && z <= 4)
+            .toSet()
+            .toList()
+          ..sort())
+        : const <int>[];
     final rawShop = json['lmShopItems'];
     final shopMap = <String, int>{};
     if (rawShop is Map) {
@@ -617,6 +731,7 @@ class TaskConfig {
     }
     return TaskConfig(
       phuTrach: b('phuTrach', true),
+      tangCapMonKhach: b('tangCapMonKhach', false),
       suGiaChoice: i('suGiaChoice', 2, 1, 2),
       hoaAn: b('hoaAn', true),
       hoangCung: b('hoangCung', true),
@@ -653,10 +768,12 @@ class TaskConfig {
       tangKinhCac: b('tangKinhCac', true),
       phuDaoTangKinhCac: b('phuDaoTangKinhCac', false),
       trieuHoi: b('trieuHoi', false),
+      noiCac: b('noiCac', false),
       thaoPhat: b('thaoPhat', true),
       thaoPhatStages: i('thaoPhatStages', 10, 1, 500),
       thongThuong: b('thongThuong', true),
       thongThuongStages: i('thongThuongStages', 10, 1, 500),
+      vuotAi: b('vuotAi', false),
       ghepThuKhieuChienFree: b('ghepThuKhieuChienFree', true),
       ghepThuMoiChienFree: b('ghepThuMoiChienFree', true),
       ghepThuDienVoKnb: b('ghepThuDienVoKnb', false),
@@ -664,7 +781,7 @@ class TaskConfig {
       muaTuiThomThanMatKnb: b('muaTuiThomThanMatKnb', false),
       muaTuiThomMiLucKnb: b('muaTuiThomMiLucKnb', false),
       muaTuiThomKnbLimit: i('muaTuiThomKnbLimit', 0, 0, 999999),
-      lmBuildMode: s('lmBuildMode', 'off'),
+      lmBuildMode: normLmBuild,
       lmCarTier: i('lmCarTier', 0, 0, 3),
       lmCarFallbackLower: b('lmCarFallbackLower', true),
       lmBossMain: b('lmBossMain', false),
@@ -679,12 +796,7 @@ class TaskConfig {
       bossMongCoMode: s('bossMongCoMode', 'priority'),
       bossCatNhiDanMode: s('bossCatNhiDanMode', 'priority'),
       bossTamPhienMode: s('bossTamPhienMode', 'priority'),
-      tranhDoatZones: json['tranhDoatZones'] is List
-          ? (json['tranhDoatZones'] as List)
-              .whereType<num>()
-              .map((e) => e.toInt())
-              .toList()
-          : const [],
+      tranhDoatZones: normZones,
       phuongVuClaim: b('phuongVuClaim', false),
       hdPhucLoiBuySilver: b('hdPhucLoiBuySilver', false),
       hdPhucLoiBuyKnb: b('hdPhucLoiBuyKnb', false),
@@ -697,8 +809,8 @@ class TaskConfig {
       nhatKyHallLevel: json['nhatKyHallLevel'] is num
           ? (json['nhatKyHallLevel'] as num).toInt().clamp(1, 9)
           : null,
-      nhatKyRetainerOrder: s('nhatKyRetainerOrder', 'weak_to_strong'),
-      nhatKyHallOrder: s('nhatKyHallOrder', 'weak_to_strong'),
+      nhatKyRetainerOrder: normRetOrder,
+      nhatKyHallOrder: normHallOrder,
       nhatKyDesignatedRetainer: s('nhatKyDesignatedRetainer', ''),
       homThu: b('homThu', true),
       phucLoi: b('phucLoi', true),
@@ -865,8 +977,9 @@ class RunnerDevice {
   final String id;
   final String userId;
   final String name;
-  final String platform; // 'CloudPhone' | 'Android' | 'Emulator'
+  final String platform; // 'CloudPhone' | 'ReDroid' | 'Android' | 'Emulator'
   final String token;
+  final String? wsScrcpyUrl;
   final String status; // 'Idle' | 'Running' | 'Paused' | 'Offline'
   final bool accessibilityEnabled;
   final String? activeAccount;
@@ -881,6 +994,7 @@ class RunnerDevice {
     required this.name,
     this.platform = 'CloudPhone',
     required this.token,
+    this.wsScrcpyUrl,
     this.status = 'Idle',
     this.accessibilityEnabled = false,
     this.activeAccount,
@@ -898,6 +1012,8 @@ class RunnerDevice {
   RunnerDevice copyWith({
     String? name,
     String? platform,
+    String? wsScrcpyUrl,
+    bool clearWsScrcpyUrl = false,
     String? status,
     bool? accessibilityEnabled,
     String? activeAccount,
@@ -912,6 +1028,7 @@ class RunnerDevice {
     name: name ?? this.name,
     platform: platform ?? this.platform,
     token: token,
+    wsScrcpyUrl: clearWsScrcpyUrl ? null : (wsScrcpyUrl ?? this.wsScrcpyUrl),
     status: status ?? this.status,
     accessibilityEnabled: accessibilityEnabled ?? this.accessibilityEnabled,
     activeAccount:
@@ -929,6 +1046,7 @@ class RunnerDevice {
     'platform': platform,
     if (includeToken) 'token': token,
     'tokenPreview': token.length >= 8 ? '${token.substring(0, 8)}...' : token,
+    'wsScrcpyUrl': wsScrcpyUrl,
     'status': status,
     'online': isOnline(),
     'accessibilityEnabled': accessibilityEnabled,
@@ -939,22 +1057,27 @@ class RunnerDevice {
     'createdAtMs': createdAtMs,
   };
 
-  factory RunnerDevice.fromJson(Map<String, dynamic> json) => RunnerDevice(
-    id: json['id'] as String,
-    userId: json['userId'] as String,
-    name: json['name'] as String? ?? 'Cloud Phone',
-    platform: json['platform'] as String? ?? 'CloudPhone',
-    token: json['token'] as String? ?? '',
-    status: json['status'] as String? ?? 'Idle',
-    accessibilityEnabled: json['accessibilityEnabled'] as bool? ?? false,
-    activeAccount: json['activeAccount'] as String?,
-    activeTask: json['activeTask'] as String?,
-    progressLines: ((json['progressLines'] as List?) ?? const [])
-        .map((e) => e.toString())
-        .toList(),
-    lastSeenMs: json['lastSeenMs'] as int? ?? 0,
-    createdAtMs: json['createdAtMs'] as int? ?? 0,
-  );
+  factory RunnerDevice.fromJson(Map<String, dynamic> json) {
+    final rawScrcpy = (json['wsScrcpyUrl'] as String?)?.trim();
+    return RunnerDevice(
+      id: json['id'] as String,
+      userId: json['userId'] as String,
+      name: json['name'] as String? ?? 'Cloud Phone',
+      platform: json['platform'] as String? ?? 'CloudPhone',
+      token: json['token'] as String? ?? '',
+      wsScrcpyUrl:
+          (rawScrcpy != null && rawScrcpy.isNotEmpty) ? rawScrcpy : null,
+      status: json['status'] as String? ?? 'Idle',
+      accessibilityEnabled: json['accessibilityEnabled'] as bool? ?? false,
+      activeAccount: json['activeAccount'] as String?,
+      activeTask: json['activeTask'] as String?,
+      progressLines: ((json['progressLines'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      lastSeenMs: json['lastSeenMs'] as int? ?? 0,
+      createdAtMs: json['createdAtMs'] as int? ?? 0,
+    );
+  }
 }
 
 class RunnerCommand {
@@ -965,6 +1088,8 @@ class RunnerCommand {
   final Map<String, dynamic> payload;
   final String status; // 'queued' | 'dispatched' | 'completed' | 'failed'
   final int createdAtMs;
+  final int? dispatchedAtMs;
+  final String? error;
 
   const RunnerCommand({
     required this.id,
@@ -974,9 +1099,15 @@ class RunnerCommand {
     this.payload = const {},
     this.status = 'queued',
     required this.createdAtMs,
+    this.dispatchedAtMs,
+    this.error,
   });
 
-  RunnerCommand copyWith({String? status}) => RunnerCommand(
+  RunnerCommand copyWith({
+    String? status,
+    int? dispatchedAtMs,
+    String? error,
+  }) => RunnerCommand(
     id: id,
     userId: userId,
     runnerId: runnerId,
@@ -984,6 +1115,8 @@ class RunnerCommand {
     payload: payload,
     status: status ?? this.status,
     createdAtMs: createdAtMs,
+    dispatchedAtMs: dispatchedAtMs ?? this.dispatchedAtMs,
+    error: error ?? this.error,
   );
 
   Map<String, dynamic> toJson() => {
@@ -994,6 +1127,8 @@ class RunnerCommand {
     'payload': payload,
     'status': status,
     'createdAtMs': createdAtMs,
+    if (dispatchedAtMs != null) 'dispatchedAtMs': dispatchedAtMs,
+    if (error != null) 'error': error,
   };
 
   factory RunnerCommand.fromJson(Map<String, dynamic> json) => RunnerCommand(
@@ -1006,5 +1141,9 @@ class RunnerCommand {
         : const {},
     status: json['status'] as String? ?? 'queued',
     createdAtMs: json['createdAtMs'] as int? ?? 0,
+    dispatchedAtMs: json['dispatchedAtMs'] is num
+        ? (json['dispatchedAtMs'] as num).toInt()
+        : null,
+    error: json['error'] as String?,
   );
 }

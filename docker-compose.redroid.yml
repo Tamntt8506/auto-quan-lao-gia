@@ -1,32 +1,64 @@
-# Triển khai TLQLG Cloud + Cụm 3 máy Android ảo chạy song song 24/7 trên 1 VPS Linux (ReDroid)
-# Yêu cầu VPS: Ubuntu/Debian Linux (x86_64 hoặc arm64) hỗ trợ kernel module binder_linux & ashmem/memfd,
-# khuyến nghị >= 4 vCPU, >= 8GB RAM cho 3 máy Android song song (+2GB RAM mỗi máy thêm).
+# ==============================================================================
+# TLQLG Cloud Free — Cụm 5 máy Android ReDroid ẩn màn hình chạy song song 24/7 (0đ)
+# ==============================================================================
+# Kiến trúc tối ưu cho:
+#   - Oracle Cloud Always Free ARM64 (4 OCPU Ampere A1 / 24GB RAM / 200GB Disk)
+#   - Home Cloud Linux (PC cũ / Mini PC / Laptop cũ / Raspberry Pi 5 cài Ubuntu/Debian)
 #
-# Cách chạy nhanh trên VPS:
+# Bảo mật mạng:
+#   - Cổng ADB (5555..5559) CHỈ bind nội bộ 127.0.0.1 & mạng nội bộ Docker (tlqlg-net).
+#     KHÔNG BAO GIỜ mở cổng ADB 5555 ra Internet.
+#   - Truy cập Web Dashboard + màn hình ws-scrcpy từ điện thoại qua Cloudflare Tunnel
+#     (HTTPS miễn phí, không cần mở bất kỳ cổng nào trên VPS / Router nhà).
+#
+# Biến môi trường tùy chọn (có thể đặt trong file .env cùng thư mục):
+#   REDROID_IMAGE=redroid/redroid:12.0.0-latest        (hoặc redroid/redroid:12.0.0_64only-latest)
+#   WS_SCRCPY_IMAGE=emptysuns/scrcpy-web:latest
+#   TLQLG_BIND_IP=127.0.0.1                            (đặt 0.0.0.0 nếu dùng LAN trong nhà)
+#   WS_SCRCPY_BIND_IP=127.0.0.1                        (đặt 0.0.0.0 nếu dùng LAN trong nhà)
+#   TLQLG_WS_SCRCPY_URL=https://screen.tenmien.com     (tự hiển thị nút Mở màn hình trên Web)
+#   CLOUDFLARE_TUNNEL_TOKEN=eyJhIjoi...                (chạy cùng: --profile tunnel)
+#
+# Chạy nhanh:
 #   chmod +x deploy_redroid_vps.sh && sudo ./deploy_redroid_vps.sh
-# Sau đó mở Web Dashboard tại http://IP_VPS:8787 để đăng ký tài khoản miễn phí cho bạn bè,
-# tạo 3 Runner Token và ghép vào 3 máy Android (cổng ADB 5555, 5556, 5557).
+# ==============================================================================
+
+x-redroid-common: &redroid-common
+  image: ${REDROID_IMAGE:-redroid/redroid:12.0.0-latest}
+  restart: unless-stopped
+  privileged: true
+  networks:
+    - tlqlg-net
+  shm_size: "1g"
 
 services:
+  # ----------------------------------------------------------------------------
+  # 1. TLQLG Cloud Server + Dark Mode Web Dashboard (cổng nội bộ 8787)
+  # ----------------------------------------------------------------------------
   tlqlg-cloud:
     build: .
     container_name: tlqlg-cloud
     restart: unless-stopped
+    networks:
+      - tlqlg-net
     ports:
-      - "8787:8787"
+      - "${TLQLG_BIND_IP:-127.0.0.1}:${TLQLG_PORT:-8787}:8787"
     environment:
       - TLQLG_HOST=0.0.0.0
       - TLQLG_PORT=8787
       - TLQLG_DATA=/app/data/tlqlg_cloud.json
       - TLQLG_WEB=/app/web
+      - TLQLG_WS_SCRCPY_URL=${TLQLG_WS_SCRCPY_URL:-}
     volumes:
       - ./data:/app/data
 
+  # ----------------------------------------------------------------------------
+  # 2. Cụm 5 container Android ReDroid headless (720x1600, 320dpi, 10fps, guest)
+  #    ADB chỉ bind 127.0.0.1 & mạng nội bộ tlqlg-net (tuyệt đối không lộ Internet)
+  # ----------------------------------------------------------------------------
   android-runner-1:
-    image: redroid/redroid:12.0.0-latest
+    <<: *redroid-common
     container_name: tlqlg-android-1
-    restart: unless-stopped
-    privileged: true
     ports:
       - "127.0.0.1:5555:5555"
     volumes:
@@ -35,15 +67,13 @@ services:
       - androidboot.redroid_width=720
       - androidboot.redroid_height=1600
       - androidboot.redroid_dpi=320
-      - androidboot.redroid_fps=15
+      - androidboot.redroid_fps=10
       - androidboot.redroid_gpu_mode=guest
       - ro.product.model=TLQLG-Cloud-1
 
   android-runner-2:
-    image: redroid/redroid:12.0.0-latest
+    <<: *redroid-common
     container_name: tlqlg-android-2
-    restart: unless-stopped
-    privileged: true
     ports:
       - "127.0.0.1:5556:5555"
     volumes:
@@ -52,15 +82,13 @@ services:
       - androidboot.redroid_width=720
       - androidboot.redroid_height=1600
       - androidboot.redroid_dpi=320
-      - androidboot.redroid_fps=15
+      - androidboot.redroid_fps=10
       - androidboot.redroid_gpu_mode=guest
       - ro.product.model=TLQLG-Cloud-2
 
   android-runner-3:
-    image: redroid/redroid:12.0.0-latest
+    <<: *redroid-common
     container_name: tlqlg-android-3
-    restart: unless-stopped
-    privileged: true
     ports:
       - "127.0.0.1:5557:5555"
     volumes:
@@ -69,6 +97,119 @@ services:
       - androidboot.redroid_width=720
       - androidboot.redroid_height=1600
       - androidboot.redroid_dpi=320
-      - androidboot.redroid_fps=15
+      - androidboot.redroid_fps=10
       - androidboot.redroid_gpu_mode=guest
       - ro.product.model=TLQLG-Cloud-3
+
+  android-runner-4:
+    <<: *redroid-common
+    container_name: tlqlg-android-4
+    ports:
+      - "127.0.0.1:5558:5555"
+    volumes:
+      - ./redroid-data/runner4:/data
+    command:
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1600
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=10
+      - androidboot.redroid_gpu_mode=guest
+      - ro.product.model=TLQLG-Cloud-4
+
+  android-runner-5:
+    <<: *redroid-common
+    container_name: tlqlg-android-5
+    ports:
+      - "127.0.0.1:5559:5555"
+    volumes:
+      - ./redroid-data/runner5:/data
+    command:
+      - androidboot.redroid_width=720
+      - androidboot.redroid_height=1600
+      - androidboot.redroid_dpi=320
+      - androidboot.redroid_fps=10
+      - androidboot.redroid_gpu_mode=guest
+      - ro.product.model=TLQLG-Cloud-5
+
+  # ----------------------------------------------------------------------------
+  # 3. ws-scrcpy: Xem & điều khiển màn hình android-runner-1..5 ngay trên trình duyệt
+  #    Nối nội bộ qua Docker network tới android-runner-1..5:5555
+  #    Để người dùng/bạn bè tự gõ pass đăng nhập game 1 lần duy nhất (0 lưu mật khẩu)
+  # ----------------------------------------------------------------------------
+  ws-scrcpy:
+    image: ${WS_SCRCPY_IMAGE:-emptysuns/scrcpy-web:latest}
+    container_name: tlqlg-ws-scrcpy
+    restart: unless-stopped
+    networks:
+      - tlqlg-net
+    ports:
+      - "${WS_SCRCPY_BIND_IP:-127.0.0.1}:${WS_SCRCPY_PORT:-8000}:8000"
+    environment:
+      - ADB_CONNECT=${WS_SCRCPY_ADB_CONNECT:-android-runner-1:5555,android-runner-2:5555,android-runner-3:5555,android-runner-4:5555,android-runner-5:5555}
+
+  # ----------------------------------------------------------------------------
+  # 4. Cloudflare Tunnel (HTTPS an toàn, 0đ, không cần mở bất kỳ port nào trên VPS)
+  #    - Chế độ Named Tunnel (ổn định tên miền cố định, khuyến nghị):
+  #        CLOUDFLARE_TUNNEL_TOKEN=... docker compose -f docker-compose.redroid.yml --profile tunnel up -d
+  #      (Trong Cloudflare Zero Trust trỏ:
+  #        cloud.tenmien.com  -> http://tlqlg-cloud:8787
+  #        screen.tenmien.com -> http://ws-scrcpy:8000)
+  #    - Chế độ Quick Tunnel (0đ không cần tên miền, tự tạo link *.trycloudflare.com):
+  #        docker compose -f docker-compose.redroid.yml --profile quick-tunnel up -d
+  #        docker logs tlqlg-cloudflared-quick
+  # ----------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: tlqlg-cloudflared
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    networks:
+      - tlqlg-net
+    command:
+      - tunnel
+      - --no-autoupdate
+      - run
+      - --token
+      - "${CLOUDFLARE_TUNNEL_TOKEN:-}"
+    depends_on:
+      - tlqlg-cloud
+      - ws-scrcpy
+
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: tlqlg-cloudflared-quick
+    restart: unless-stopped
+    profiles: ["quick-tunnel"]
+    networks:
+      - tlqlg-net
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --url
+      - "${CLOUDFLARE_QUICK_TARGET:-http://tlqlg-cloud:8787}"
+    depends_on:
+      - tlqlg-cloud
+
+  # CẢNH BÁO BẢO MẬT: ws-scrcpy KHÔNG có xác thực tích hợp — mở Quick Tunnel công khai sẽ cho phép
+  # bất kỳ ai có URL trycloudflare điều khiển toàn bộ màn hình ADB Android!
+  # Do đó dịch vụ này được tách sang profile opt-in "quick-screen-unsafe".
+  # Khuyến nghị dùng Cloudflare Named Tunnel (--profile tunnel) + Cloudflare Zero Trust Access.
+  cloudflared-screen-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: tlqlg-cloudflared-screen-quick
+    restart: unless-stopped
+    profiles: ["quick-screen-unsafe"]
+    networks:
+      - tlqlg-net
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --url
+      - "http://ws-scrcpy:8000"
+    depends_on:
+      - ws-scrcpy
+
+networks:
+  tlqlg-net:
+    name: tlqlg-net
+    driver: bridge
