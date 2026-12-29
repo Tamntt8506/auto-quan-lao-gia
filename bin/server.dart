@@ -4,7 +4,10 @@ import 'package:tlqlg_cloud/storage.dart';
 
 Future<void> main(List<String> args) async {
   var host = Platform.environment['TLQLG_HOST'] ?? '0.0.0.0';
-  var port = int.tryParse(Platform.environment['TLQLG_PORT'] ?? '') ?? 8787;
+  var port = int.tryParse(
+        Platform.environment['TLQLG_PORT'] ?? Platform.environment['PORT'] ?? '',
+      ) ??
+      8787;
   var dataPath = Platform.environment['TLQLG_DATA'] ?? 'data/tlqlg_cloud.json';
   var webRoot = Platform.environment['TLQLG_WEB'] ?? 'web';
 

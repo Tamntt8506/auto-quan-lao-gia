@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: tlqlg-cloud
+    runtime: docker
+    branch: tlqlg-cloud-server
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: TLQLG_PORT
+        value: "8787"
+      - key: TLQLG_DATA
+        value: /app/data/tlqlg_cloud.json
+    disk:
+      name: tlqlg-cloud-data
+      mountPath: /app/data
+      sizeGB: 1
