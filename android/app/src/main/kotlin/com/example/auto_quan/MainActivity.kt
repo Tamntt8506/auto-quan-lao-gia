@@ -502,19 +502,30 @@ class MainActivity : FlutterActivity() {
                 "openBatteryOptimizationSettings" -> {
                     val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         try {
-                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            val req = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(req)
                             true
                         } catch (_: Exception) {
                             try {
-                                startActivity(
-                                    Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                        Uri.parse("package:$packageName")
-                                    )
-                                )
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                                 true
                             } catch (_: Exception) {
-                                false
+                                try {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:$packageName")
+                                        )
+                                    )
+                                    true
+                                } catch (_: Exception) {
+                                    false
+                                }
                             }
                         }
                     } else {

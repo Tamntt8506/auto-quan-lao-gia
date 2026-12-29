@@ -10,8 +10,10 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
@@ -95,6 +97,8 @@ class FloatingOverlayService : Service() {
     private var expanded = false
     private var overlayFocusable = false
     private var lastActionAtMs = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -102,9 +106,55 @@ class FloatingOverlayService : Service() {
         super.onCreate()
         isRunning = true
         activeInstance = this
+        acquireKeepAliveLocks()
         startOverlayForeground()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         buildOverlayView()
+    }
+
+    private fun acquireKeepAliveLocks() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && wakeLock == null) {
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "TLQLG:RunnerKeepAlive"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null && wifiLock == null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "TLQLG:RunnerWifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        wakeLock = null
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        wifiLock = null
     }
 
     private fun startOverlayForeground() {
@@ -160,7 +210,7 @@ class FloatingOverlayService : Service() {
             }
             else -> refreshUi()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun dp(value: Int): Int {
@@ -552,6 +602,23 @@ class FloatingOverlayService : Service() {
     private fun refreshUi() {
         statusTextView?.text = currentStatusText
         startStopButton?.text = if (currentAutoRunning) "Dừng" else "Chạy"
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setContentTitle(if (currentAutoRunning) "TLQLG đang chạy AUTO" else "TLQLG Runner 24/7 đang Online")
+                .setContentText(currentStatusText)
+                .setSmallIcon(applicationInfo.icon)
+                .setOngoing(true)
+                .build()
+            nm?.notify(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+        }
     }
 
     override fun onDestroy() {
@@ -559,6 +626,7 @@ class FloatingOverlayService : Service() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        releaseKeepAliveLocks()
         setOverlayFocusable(false)
         rootView?.let {
             try {

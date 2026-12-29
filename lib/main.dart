@@ -618,6 +618,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     _cloudBridge = CloudRunnerBridge(cfg);
+    // Keep Android Foreground Service + WakeLock + WifiLock alive 24/7 so Cloud Phone stays online.
+    if (canDrawOverlays && !overlayVisible) {
+      channel.invokeMethod('showOverlay').then((_) => checkOverlay()).catchError((_) {});
+    }
     _cloudPollTick();
     _cloudPollTimer = Timer.periodic(
       const Duration(seconds: 8),
