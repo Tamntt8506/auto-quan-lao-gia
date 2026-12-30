@@ -537,14 +537,24 @@ extension GameVision on GameEngine {
   }
 
   Future<bool> tapSavedAccountsArrow(List<GameText> labels) async {
-    final title = labels.where(
-      (item) => matchesText(item.text, 'đăng nhập tài khoản game'),
-    ).singleOrNull;
-    final recovery = labels.where(
-      (item) => containsText(item.text, 'quên mật khẩu'),
-    ).singleOrNull;
-    final isMergedRecovery =
-        recovery != null && containsText(recovery.text, 'đăng ký');
+    final title = labels.where((item) {
+      final f = foldVietnamese(item.text);
+      return matchesText(item.text, 'đăng nhập tài khoản game') ||
+          f == 'game account login' ||
+          f == 'account login' ||
+          f == 'game login';
+    }).singleOrNull;
+    final recovery = labels.where((item) {
+      final f = foldVietnamese(item.text);
+      return containsText(item.text, 'quên mật khẩu') ||
+          f.contains('forgot password') ||
+          f.contains('forget password') ||
+          f.contains('forgot pass');
+    }).singleOrNull;
+    final isMergedRecovery = recovery != null &&
+        (containsText(recovery.text, 'đăng ký') ||
+            foldVietnamese(recovery.text).contains('sign up') ||
+            foldVietnamese(recovery.text).contains('register'));
     if (title != null && recovery != null &&
         ((!isMergedRecovery && recovery.x <= title.x) ||
             (isMergedRecovery && recovery.right <= title.x) ||
