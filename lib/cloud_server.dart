@@ -1069,10 +1069,15 @@ class TlqlgCloudServer {
 
     if (req.method == 'POST' && path == '/api/runner/heartbeat') {
       final body = await _readJsonBody(req);
+      final incomingName = (body['name'] as String?)?.trim() ?? '';
+      final isGenericDefaultName =
+          incomingName.isEmpty || incomingName == 'Cloud Phone TLQLG';
+      final keepExistingName =
+          dev.name.trim().isNotEmpty && isGenericDefaultName;
       final updated = dev.copyWith(
-        name: (body['name'] as String?)?.trim().isNotEmpty == true
-            ? (body['name'] as String).trim()
-            : dev.name,
+        name: keepExistingName
+            ? dev.name
+            : (incomingName.isNotEmpty ? incomingName : dev.name),
         status: (body['status'] as String?)?.trim().isNotEmpty == true
             ? (body['status'] as String).trim()
             : dev.status,
