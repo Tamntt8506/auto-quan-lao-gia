@@ -1,14 +1,14 @@
 {
-    "version":  "1.0.107",
-    "versionName":  "1.0.107",
-    "buildNumber":  5064,
-    "versionCode":  5064,
-    "releasedAt":  "2026-12-29T19:10:33Z",
-    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.107-arm64.apk",
-    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.107-armv7.apk",
+    "version":  "1.0.108",
+    "versionName":  "1.0.108",
+    "buildNumber":  5065,
+    "versionCode":  5065,
+    "releasedAt":  "2026-12-30T14:40:16Z",
+    "arm64Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.108-arm64.apk",
+    "armv7Url":  "https://github.com/Tamntt8506/auto-quan-lao-gia/raw/codex-apk/TLQLG-v1.0.108-armv7.apk",
     "arm64Size":  37459378,
-    "armv7Size":  31292624,
-    "arm64Sha256":  "dbcc014c307043ac550089eb1c1a385145bd0510f205e1c13a35bce85eff4b77",
-    "armv7Sha256":  "faf8b71deb84367e0191d9203e14276136b751f12940dceb32de166344b5229d",
-    "notes":  "TLQLG v1.0.107 (Always-Online 24/7): them PARTIAL_WAKE_LOCK + WifiLock + START_STICKY + BootKeepAliveReceiver tu khoi dong lai sau khi reboot/cap nhat, tu bat giu song 24/7 khi ket noi Cloud, bo sung nut tat toi uu pin 1 cham, kem toan bo ban va v1.0.106 (30 tac vu + Noi Cac, sua loi dang nhap/Touch Protection/_isEstateHome)."
+    "armv7Size":  31309008,
+    "arm64Sha256":  "a770ecf45da1acbe8b6e396df3e6dc2680ac0bd77de85d9c1a309e89622a3586",
+    "armv7Sha256":  "e0fceb4eaeb9a4f53dc5c75e03ad590de63957e8ac43bb0d2ce97e93b0623aac",
+    "notes":  "TLQLG v1.0.108: ho tro song ngu Anh-Viet SDK dang nhap tren may ao LDPlayer (Last Login/Forgot Password/Login), email dai bi cat, sua 10/10 Hoang cung, sua BXH Lien Server, dong bang bao tri ThongBae/BAO TRI va tu thoat man hinh phu."
 }
